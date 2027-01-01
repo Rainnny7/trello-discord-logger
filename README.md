@@ -23,9 +23,9 @@ You need [Docker](https://docs.docker.com/get-docker/) with Compose.
 2. On its **API key** page, generate a key and copy it.
 3. Open this link with your key in place of `YOUR_KEY`, approve access and copy the token. It is read-only and never expires:
 
-   ```
-   https://trello.com/1/authorize?expiration=never&scope=read&response_type=token&name=DiscordLogger&key=YOUR_KEY
-   ```
+    ```
+    https://trello.com/1/authorize?expiration=never&scope=read&response_type=token&name=DiscordLogger&key=YOUR_KEY
+    ```
 
 The bot sees every board that this Trello account can see, and only reads from Trello.
 
