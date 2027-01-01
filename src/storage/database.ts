@@ -1,5 +1,5 @@
 /**
- * Opens the SQLite database and creates its tables.
+ * Opens the SQLite database, creates its tables and upgrades stored data.
  *
  * @author Braydon (Rainnny)
  */
@@ -39,7 +39,26 @@ const SCHEMA = `
 		queued_at INTEGER NOT NULL,
 		UNIQUE (link_id, action_id)
 	);
+	CREATE TABLE IF NOT EXISTS card_messages (
+		link_id INTEGER NOT NULL REFERENCES links (id) ON DELETE CASCADE,
+		card_id TEXT NOT NULL,
+		message_id TEXT NOT NULL,
+		events TEXT NOT NULL,
+		pending_events TEXT NOT NULL,
+		posted_at INTEGER NOT NULL,
+		PRIMARY KEY (link_id, card_id)
+	);
 `;
+
+// One-way data upgrades. The position of the last one run is kept in the file's user_version.
+const MIGRATIONS = [
+	// Events are grouped by card rather than by person, and have no actor if Trello does not name one.
+	`UPDATE queued_events SET
+		group_key = COALESCE(json_extract(event, '$.card.id'), ''),
+		event = json_set(event, '$.kind', NULL, '$.list', NULL, '$.items', json('[]'));
+	UPDATE queued_events SET event = json_set(event, '$.actor', NULL)
+		WHERE json_extract(event, '$.actor.name') = 'Someone';`,
+];
 
 /** Opens (or creates) the database file, or an in-memory one for ":memory:". */
 export function openDatabase(path: string): DatabaseSync {
@@ -49,7 +68,20 @@ export function openDatabase(path: string): DatabaseSync {
 	const database = new DatabaseSync(path);
 	database.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 	database.exec(SCHEMA);
+	migrate(database);
 	return database;
+}
+
+function migrate(database: DatabaseSync): void {
+	const version = Number(database.prepare("PRAGMA user_version").get()?.user_version);
+	for (const [position, migration] of MIGRATIONS.entries()) {
+		if (position >= version) {
+			runInTransaction(database, () => {
+				database.exec(migration);
+				database.exec(`PRAGMA user_version = ${position + 1}`);
+			});
+		}
+	}
 }
 
 /** Runs the work atomically: all of its writes are kept, or none are. */

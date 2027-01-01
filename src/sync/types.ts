@@ -14,5 +14,5 @@ import type { BoardEvent } from "../trello/types.js";
  */
 export type DeliveryResult = "sent" | "retry" | "gone";
 
-/** Posts one group of events: same link, actor and card, oldest first, never empty. Must not throw. */
+/** Posts one group of events: same link and card (or none), oldest first, never empty. Must not throw. */
 export type EventPublisher = (link: BoardLink, events: BoardEvent[]) => Promise<DeliveryResult>;

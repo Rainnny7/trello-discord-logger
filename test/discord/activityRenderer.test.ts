@@ -9,34 +9,105 @@ import { CATEGORY_STYLES, NEUTRAL_ACCENT_COLOR } from "../../src/discord/shared/
 import { createEvent, inspectComponents } from "./fixtures.js";
 
 const getText = (...events: ReturnType<typeof createEvent>[]) =>
-	inspectComponents(renderActivity(events, true).toJSON()).text;
+	inspectComponents(renderActivity(events).container.toJSON()).text;
+const getJson = (...events: ReturnType<typeof createEvent>[]) => renderActivity(events).container.toJSON();
+
+const CONTEXT = "-# [Survival](https://trello.com/b/abc) · TODO · <t:1798761600:R>";
+const surroundings = {
+	board: { id: "board1", name: "Survival", url: "https://trello.com/b/abc" },
+	card: { id: "card1", name: "Add PvE", url: "https://trello.com/c/xyz" },
+	list: { id: "todo", name: "TODO" },
+	actor: { id: "member1", name: "Braydon" },
+};
+const addedItems = (...items: string[]) =>
+	createEvent({
+		...surroundings,
+		category: "checklists",
+		actor: null,
+		summary: "Added to **Checklist**",
+		items,
+	});
 
 describe("renderActivity", () => {
-	it("renders a single event with a quote", () => {
-		const event = createEvent({
+	it("renders a burst as one card with unattributed changes last", () => {
+		const text = getText(
+			createEvent({ ...surroundings, category: "cards", kind: "created", summary: "created the card" }),
+			addedItems("Mobs", "1. Bosses"),
+			createEvent({ ...surroundings, category: "members", summary: "added **Yoav**" }),
+			createEvent({
+				...surroundings,
+				category: "checklists",
+				summary: "added the checklist **Checklist**",
+			}),
+			addedItems("Loot"),
+		);
+		expect(text).toBe(
+			[
+				"**[Add PvE](https://trello.com/c/xyz)**",
+				CONTEXT,
+				"",
+				"**Braydon**",
+				"🆕 created the card",
+				"👥 added **Yoav**",
+				"☑️ added the checklist **Checklist**",
+				"",
+				"☑️ Added to **Checklist**:",
+				"- Mobs",
+				"- 1\\. Bosses",
+				"- Loot",
+			].join("\n"),
+		);
+	});
+
+	it("keeps single changes to one line, with their quote", () => {
+		const archived = createEvent({
+			...surroundings,
+			category: "cards",
+			kind: "archived",
+			summary: "archived the card",
+		});
+		expect(getText(archived)).toBe(
+			`**[Add PvE](https://trello.com/c/xyz)**\n${CONTEXT}\n📦 **Braydon** archived the card`,
+		);
+		const comment = createEvent({
+			...surroundings,
 			category: "comments",
 			summary: "commented",
 			detail: "Looks good\n\nShip it",
 		});
-		expect(getText(event)).toBe(
-			"**[Fix login](https://trello.com/c/xyz)**\n**Alice** commented\n> Looks good\n> Ship it\n-# [Roadmap](https://trello.com/b/abc) · <t:1798761600:R>",
+		expect(getText(comment)).toBe(
+			`**[Add PvE](https://trello.com/c/xyz)**\n${CONTEXT}\n💬 **Braydon** commented\n> Looks good\n> Ship it`,
 		);
-		expect(renderActivity([event], true).toJSON().accent_color).toBe(
-			CATEGORY_STYLES.comments.accentColor,
+		expect(getJson(comment).accent_color).toBe(CATEGORY_STYLES.comments.accentColor);
+		expect(getJson(comment, archived).accent_color).toBe(NEUTRAL_ACCENT_COLOR);
+		expect(getText(addedItems("Mobs"))).toContain("\n☑️ Added to **Checklist**: Mobs");
+	});
+
+	it("keeps several people's changes in order", () => {
+		const say = (name: string, detail: string) =>
+			createEvent({ category: "comments", actor: { id: name, name }, summary: "commented", detail });
+		expect(getText(say("A", "one"), say("B", "two"), say("A", "three"))).toContain(
+			"\n💬 **A** commented\n> one\n💬 **B** commented\n> two\n💬 **A** commented\n> three",
 		);
 	});
 
-	it("handles missing cards, card links and usable avatars", () => {
-		expect(getText(createEvent({ card: null }))).toMatch(/^\*\*Alice\*\* moved/);
-		expect(getText(createEvent({ card: { id: "card1", name: "Gone", url: null } }))).toMatch(
-			/^\*\*Gone\*\*\n/,
-		);
-		const render = (avatarUrl: string) =>
-			JSON.stringify(
-				renderActivity([createEvent({ actor: { id: "a", name: "A", avatarUrl } })], true).toJSON(),
-			);
-		expect(render("not a url")).not.toContain("media");
-		expect(render("https://example.com/a.png")).toContain("media");
+	it("starts sentences without an author with a capital letter", () => {
+		expect(getText(createEvent({ actor: null }))).toContain("\n➡️ Moved from");
+	});
+
+	it("caps listed items", () => {
+		const text = getText(addedItems(...Array.from({ length: 13 }, (_, i) => `item ${i}`)));
+		expect(text).toContain("- item 9\n- and 3 more");
+	});
+
+	it("offers a button only when the card can be opened", () => {
+		expect(JSON.stringify(getJson(createEvent()))).toContain('"url":"https://trello.com/c/xyz"');
+		const deleted = createEvent({ card: { id: "card1", name: "Card #7", url: null } });
+		expect(getJson(createEvent(), deleted).components).toHaveLength(1);
+		expect(getText(createEvent(), deleted)).toMatch(/^\*\*Fix login\*\*\n/);
+		const boardChange = createEvent({ card: null });
+		expect(getJson(boardChange).components).toHaveLength(1);
+		expect(getText(boardChange)).toMatch(/^-# \[Roadmap\][^\n]+\n➡️ \*\*Alice\*\* moved/);
 	});
 
 	it("escapes names and details but keeps the summary and web addresses", () => {
@@ -47,7 +118,7 @@ describe("renderActivity", () => {
 					name: "a](https://evil.example) **b**",
 					url: "https://trello.com/c/x(1)",
 				},
-				actor: { id: "a", name: "<@123>\n# hi", avatarUrl: null },
+				actor: { id: "a", name: "<@123>\n# hi" },
 				detail: "# title\n- item\n||x|| https://example.com/a_b_c @everyone",
 			}),
 		);
@@ -60,30 +131,24 @@ describe("renderActivity", () => {
 		);
 	});
 
-	it("groups changes on one line each with a neutral accent for mixed categories", () => {
-		const events = [createEvent(), createEvent({ category: "labels", summary: "added label **Bug**" })];
-		expect(getText(...events)).toContain(
-			"**Alice** made 2 changes\n- moved from **To Do** to **Done**\n- added label **Bug**\n-# [Roadmap]",
-		);
-		expect(renderActivity(events, true).toJSON().accent_color).toBe(NEUTRAL_ACCENT_COLOR);
-	});
-
 	it("stays within limits for oversized single and grouped events", () => {
 		const hugeEvent = createEvent({
 			card: { id: "card1", name: "*".repeat(5000), url: `https://trello.com/c/${"x".repeat(270)}` },
 			board: { id: "board1", name: "_".repeat(5000), url: `https://trello.com/b/${"x".repeat(270)}` },
-			actor: { id: "a", name: "`".repeat(5000), avatarUrl: "https://example.com/a.png" },
+			actor: { id: "a", name: "`".repeat(5000) },
 			summary: `renamed to **${"y".repeat(5000)}**`,
 			detail: "*".repeat(5000),
 		});
-		const single = inspectComponents(renderActivity([hugeEvent], true).toJSON());
-		const grouped = inspectComponents(renderActivity(Array(200).fill(hugeEvent), true).toJSON());
+		const single = inspectComponents(getJson(hugeEvent));
+		const grouped = inspectComponents(getJson(...Array(200).fill(hugeEvent)));
 		expect(single.text.length).toBeLessThanOrEqual(4000);
 		expect(single.text).toContain("…**");
 		expect(grouped.text.length).toBeLessThanOrEqual(4000);
 		expect(grouped.count).toBeLessThanOrEqual(40);
-		const shownCount = grouped.text.match(/\n- /g)?.length ?? 0;
+		const shownCount = grouped.text.match(/renamed to/g)?.length ?? 0;
 		expect(shownCount).toBeGreaterThan(0);
 		expect(grouped.text).toContain(`and ${200 - shownCount} more changes`);
+		expect(renderActivity(Array(200).fill(hugeEvent)).isComplete).toBe(false);
+		expect(renderActivity([hugeEvent]).isComplete).toBe(true);
 	});
 });

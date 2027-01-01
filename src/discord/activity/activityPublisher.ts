@@ -1,15 +1,20 @@
 /**
- * Posts activity to Discord and translates failures into queue decisions.
+ * Posts activity to Discord, keeps recent card messages up to date and translates failures into queue
+ * decisions.
  *
  * @author Braydon (Rainnny)
  */
 import { createHash } from "node:crypto";
-import { type Client, DiscordAPIError, RESTJSONErrorCodes } from "discord.js";
+import { type Client, DiscordAPIError, RESTJSONErrorCodes, type SendableChannels } from "discord.js";
+import type { CardMessage, CardMessageRepository } from "../../storage/cardMessageRepository.js";
 import type { BoardLink } from "../../storage/types.js";
 import type { DeliveryResult, EventPublisher } from "../../sync/types.js";
 import type { BoardEvent } from "../../trello/types.js";
 import { toMessage } from "../shared/messages.js";
-import { renderActivity } from "./activityRenderer.js";
+import { type RenderedActivity, renderActivity } from "./activityRenderer.js";
+
+/** How long after posting a card's message further changes are added to it. */
+const EDIT_WINDOW_MS = 10 * 60_000;
 
 /** The queue decision for a delivery, and why it failed if it did. */
 export interface DeliveryOutcome {
@@ -17,14 +22,19 @@ export interface DeliveryOutcome {
 	failure: string | null;
 }
 
+/** Rendering the same events again would fail the same way, so this is never worth retrying. */
+class RenderingError extends Error {}
+
 /** Posts groups of events to linked channels. */
 export class ActivityPublisher {
 	readonly #client: Client;
+	readonly #cardMessages: CardMessageRepository;
 	/** Last failure logged per channel, so a broken channel is not logged again on every retry. */
 	readonly #loggedFailures = new Map<string, string>();
 
-	constructor(client: Client) {
+	constructor(client: Client, cardMessages: CardMessageRepository) {
 		this.#client = client;
+		this.#cardMessages = cardMessages;
 	}
 
 	/** Posts a group, logs any failure and reports what the queue should do. Never throws. */
@@ -71,52 +81,135 @@ export class ActivityPublisher {
 	}
 
 	async #send(link: BoardLink, events: BoardEvent[]): Promise<DeliveryOutcome> {
-		const channel = await this.#client.channels.fetch(link.channelId);
+		// Only card messages are remembered, so board changes and test messages are always posted on their own.
+		const cardId = events[0]?.card?.id;
+		const recentMessage =
+			cardId === undefined
+				? null
+				: this.#cardMessages.find(link.id, cardId, Date.now() - EDIT_WINDOW_MS);
+		// The bot does not receive message events, so the channel's newest message has to be asked for.
+		const channel = await this.#client.channels.fetch(link.channelId, { force: recentMessage !== null });
 		if (!channel?.isSendable()) {
 			return { result: "gone", failure: "The channel cannot receive messages" };
 		}
-
-		let message: ReturnType<typeof toMessage>;
-		let plainMessage: ReturnType<typeof toMessage>;
-		try {
-			message = toMessage(renderActivity(events, true));
-			plainMessage = toMessage(renderActivity(events, false));
-		} catch (error) {
-			// Rendering the same events again would fail the same way, so retrying is pointless.
-			return { result: "sent", failure: `Rendering failed: ${describeError(error)}` };
+		const unsentEvents = recentMessage
+			? await this.#addToRecentMessage(channel, recentMessage, events)
+			: events;
+		if (unsentEvents.length > 0) {
+			await this.#post(channel, link, unsentEvents);
 		}
+		return { result: "sent", failure: null };
+	}
 
+	/** Edits new events into the card's message where possible and returns those that still need a post. */
+	async #addToRecentMessage(
+		channel: SendableChannels,
+		recentMessage: CardMessage,
+		events: BoardEvent[],
+	): Promise<BoardEvent[]> {
+		let message = recentMessage;
+		if (message.pendingEvents.length > 0) {
+			// Discord may have applied the unconfirmed edit. Repeating it is harmless, but posting its events
+			// could show them twice, so it is settled first even if the message is no longer recent.
+			const settledMessage = await this.#edit(channel, message, message.pendingEvents);
+			if (!settledMessage) {
+				return withoutEvents(events, message.events);
+			}
+			message = settledMessage;
+		}
+		const newEvents = withoutEvents(events, message.events);
+		const isEditable =
+			channel.lastMessageId === message.messageId && Date.now() - message.postedAt <= EDIT_WINDOW_MS;
+		if (newEvents.length === 0 || !isEditable) {
+			return newEvents;
+		}
+		return (await this.#edit(channel, message, newEvents)) ? [] : newEvents;
+	}
+
+	/** Adds events to a message. Returns null if they do not fit or Discord refused, so nothing was added. */
+	async #edit(
+		channel: SendableChannels,
+		message: CardMessage,
+		addedEvents: BoardEvent[],
+	): Promise<CardMessage | null> {
+		const events = [...message.events, ...addedEvents];
+		const { container, isComplete } = render(events);
+		if (!isComplete) {
+			return null;
+		}
+		// Written first, so that a lost response or a crash is known to have left the edit unconfirmed.
+		this.#cardMessages.save({ ...message, pendingEvents: addedEvents });
+		try {
+			await channel.messages.edit(message.messageId, toMessage(container));
+		} catch (error) {
+			if (!isRefused(error)) {
+				throw error;
+			}
+			this.#cardMessages.delete(message.linkId, message.cardId);
+			return null;
+		}
+		const editedMessage = { ...message, events, pendingEvents: [] };
+		this.#cardMessages.save(editedMessage);
+		return editedMessage;
+	}
+
+	async #post(channel: SendableChannels, link: BoardLink, events: BoardEvent[]): Promise<void> {
 		// If a response is lost after Discord posted the message, the nonce stops the retry from posting it twice.
 		const nonce = createHash("sha256")
 			.update(`${link.id}:${events.map((event) => event.id).join()}`)
 			.digest("hex")
 			.slice(0, 25);
-		try {
-			await channel.send({ ...message, nonce, enforceNonce: true });
-		} catch (error) {
-			if (!isRejectedPayload(error)) {
-				throw error;
-			}
-			// The avatar is the only external media, so it is the likeliest reason for a rejection.
-			await channel.send({ ...plainMessage, nonce, enforceNonce: true });
+		const { id } = await channel.send({
+			...toMessage(render(events).container),
+			nonce,
+			enforceNonce: true,
+		});
+		const postedAt = Date.now();
+		this.#cardMessages.deleteStale(postedAt - EDIT_WINDOW_MS);
+		const cardId = events[0]?.card?.id;
+		if (cardId !== undefined) {
+			this.#cardMessages.save({
+				linkId: link.id,
+				cardId,
+				messageId: id,
+				events,
+				pendingEvents: [],
+				postedAt,
+			});
 		}
-		return { result: "sent", failure: null };
 	}
+}
+
+function render(events: BoardEvent[]): RenderedActivity {
+	try {
+		return renderActivity(events);
+	} catch (error) {
+		throw new RenderingError(`Rendering failed: ${describeError(error)}`);
+	}
+}
+
+function withoutEvents(events: BoardEvent[], excludedEvents: BoardEvent[]): BoardEvent[] {
+	const excludedIds = new Set(excludedEvents.map((event) => event.id));
+	return events.filter((event) => !excludedIds.has(event.id));
 }
 
 /** Decides what the queue should do with a group after a failed Discord request. */
 export function classifyFailure(error: unknown): DeliveryResult {
+	if (error instanceof RenderingError) {
+		return "sent";
+	}
 	if (!(error instanceof DiscordAPIError)) {
 		return "retry";
 	}
 	if (error.code === RESTJSONErrorCodes.UnknownChannel || error.code === RESTJSONErrorCodes.UnknownGuild) {
 		return "gone";
 	}
-	return isRejectedPayload(error) ? "sent" : "retry";
+	return error.status === 400 ? "sent" : "retry";
 }
 
-function isRejectedPayload(error: unknown): boolean {
-	return error instanceof DiscordAPIError && error.status === 400;
+/** Whether Discord answered that it did not apply a request, as opposed to an outage or a lost response. */
+function isRefused(error: unknown): boolean {
+	return error instanceof DiscordAPIError && error.status >= 400 && error.status < 500;
 }
 
 function describeError(error: unknown): string {

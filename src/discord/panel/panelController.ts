@@ -203,14 +203,13 @@ function createTestEvent(interaction: PanelInteraction, link: BoardLink): BoardE
 	return {
 		id: `test-${interaction.id}`,
 		category: "cards",
+		kind: null,
 		board: { id: link.boardId, name: link.boardName, url: "" },
 		card: null,
-		actor: {
-			id: interaction.user.id,
-			name: interaction.member.displayName,
-			avatarUrl: interaction.member.displayAvatarURL({ extension: "png", size: 128 }),
-		},
+		list: null,
+		actor: { id: interaction.user.id, name: interaction.member.displayName },
 		summary: "sent a test message. Changes to this board will look like this.",
+		items: [],
 		detail: null,
 		occurredAt: new Date().toISOString(),
 		listIds: [],

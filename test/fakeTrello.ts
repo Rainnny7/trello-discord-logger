@@ -58,6 +58,13 @@ export class FakeTrello {
 		return structuredClone([this.card]);
 	}
 
+	async getLists() {
+		return [
+			{ id: "todo", name: "To Do" },
+			{ id: "done", name: "Done" },
+		];
+	}
+
 	async getLabels() {
 		return [
 			{ id: "bug", name: "Bug", color: "red" },

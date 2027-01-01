@@ -25,7 +25,9 @@ function createService(): SyncService {
 		links,
 		trello: trello as unknown as TrelloClient,
 		publish: async (link, events) => {
-			posts.push(...events.map((event) => `${link.channelId}: ${event.summary}`));
+			posts.push(
+				...events.map((event) => [`${link.channelId}: ${event.summary}`, ...event.items].join(" | ")),
+			);
 			return "sent";
 		},
 		pollIntervalSeconds: 10,
@@ -76,10 +78,10 @@ describe("card snapshot comparison", () => {
 		];
 		await wait(30);
 		expect(posts).toEqual([
-			"channel1: added the label **blue**",
-			"channel1: removed the label **Bug**",
-			"channel1: renamed the item **one** to **uno** in **Steps**",
-			"channel1: added **0**, **1**, **2**, **3**, **4** and 2 more to **More**",
+			"channel1: Label **blue** added",
+			"channel1: Label **Bug** removed",
+			"channel1: Item **one** renamed to **uno** in **Steps**",
+			"channel1: Added to **More** | 0 | 1 | 2 | 3 | 4 | 5 | 6",
 		]);
 	});
 
@@ -90,7 +92,7 @@ describe("card snapshot comparison", () => {
 		await wait(20);
 		trello.card = { ...trello.card, id: "card9", idLabels: [] };
 		await wait(20);
-		expect(posts).toEqual(["channel1: removed **one** from **Steps**"]);
+		expect(posts).toEqual(["channel1: Removed from **Steps** | one"]);
 	});
 
 	it("finds changes made while the bot was off", async () => {
@@ -99,7 +101,7 @@ describe("card snapshot comparison", () => {
 		service = createService();
 		service.start();
 		await wait(5);
-		expect(posts).toEqual(["channel1: removed the label **Bug**"]);
+		expect(posts).toEqual(["channel1: Label **Bug** removed"]);
 	});
 
 	it("retries a failed snapshot while still delivering actions", async () => {
@@ -111,7 +113,7 @@ describe("card snapshot comparison", () => {
 		expect(posts).toEqual(["channel1: commented"]);
 		trello.snapshotFails = false;
 		await wait(15);
-		expect(posts).toEqual(["channel1: commented", "channel1: removed the label **Bug**"]);
+		expect(posts).toEqual(["channel1: commented", "channel1: Label **Bug** removed"]);
 	});
 
 	it("starts fresh after the categories are enabled again or the link resumes", async () => {
@@ -133,6 +135,6 @@ describe("card snapshot comparison", () => {
 		trello.card.idLabels = [];
 		links.create({ guildId: "guild", channelId: "channel2", boardId: "board1", boardName: "Roadmap" });
 		await wait(30);
-		expect(posts).toEqual(["channel1: removed the label **Bug**"]);
+		expect(posts).toEqual(["channel1: Label **Bug** removed"]);
 	});
 });

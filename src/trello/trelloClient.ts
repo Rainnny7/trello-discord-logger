@@ -98,7 +98,7 @@ export class TrelloClient implements TrelloDirectory {
 			{
 				since,
 				filter: REQUESTED_ACTION_TYPES.join(","),
-				memberCreator_fields: "fullName,username,avatarUrl",
+				memberCreator_fields: "fullName,username",
 				member_fields: "fullName,username",
 			},
 		);

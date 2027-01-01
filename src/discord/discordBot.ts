@@ -4,6 +4,7 @@
  * @author Braydon (Rainnny)
  */
 import { Client, Events, GatewayIntentBits, OAuth2Scopes } from "discord.js";
+import type { CardMessageRepository } from "../storage/cardMessageRepository.js";
 import type { LinkStore } from "../storage/types.js";
 import type { EventPublisher } from "../sync/types.js";
 import type { TrelloDirectory } from "../trello/types.js";
@@ -17,6 +18,7 @@ import { REQUIRED_PERMISSIONS } from "./shared/channelAccess.js";
 export interface DiscordBotOptions {
 	token: string;
 	links: LinkStore;
+	cardMessages: CardMessageRepository;
 	trello: TrelloDirectory;
 }
 
@@ -24,10 +26,11 @@ export interface DiscordBotOptions {
 export class DiscordBot {
 	readonly #token: string;
 	readonly #client = new Client({ intents: [GatewayIntentBits.Guilds] });
-	readonly #publisher = new ActivityPublisher(this.#client);
+	readonly #publisher: ActivityPublisher;
 
-	constructor({ token, links, trello }: DiscordBotOptions) {
+	constructor({ token, links, cardMessages, trello }: DiscordBotOptions) {
 		this.#token = token;
+		this.#publisher = new ActivityPublisher(this.#client, cardMessages);
 		const panels = new PanelController(links, trello, this.#publisher);
 		const router = new InteractionRouter(new TrelloCommand(links, trello, panels), panels);
 

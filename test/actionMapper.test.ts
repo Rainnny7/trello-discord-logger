@@ -13,7 +13,7 @@ function action(type: string, data: TrelloAction["data"]): TrelloAction {
 		type,
 		date: "2026-12-31T12:00:00.000Z",
 		idMemberCreator: "member1",
-		memberCreator: { id: "member1", fullName: "Sam", avatarUrl: "https://trello-members.example/abc" },
+		memberCreator: { id: "member1", fullName: "Sam" },
 		data: { board: { id: "board1", name: "Roadmap", shortLink: "bOaRd" }, ...data },
 	};
 }
@@ -32,10 +32,11 @@ describe("mapAction", () => {
 		);
 		expect(event).toMatchObject({
 			category: "moves",
-			summary: "moved the card from **To Do** to **Done**",
+			list: { id: "done", name: "Done" },
+			summary: "moved from **To Do** to **Done**",
 			listIds: ["todo", "done"],
 			card: { url: "https://trello.com/c/cArD" },
-			actor: { name: "Sam", avatarUrl: "https://trello-members.example/abc/50.png" },
+			actor: { id: "member1", name: "Sam" },
 		});
 	});
 
@@ -64,7 +65,8 @@ describe("mapAction", () => {
 		delete raw.memberCreator;
 		expect(mapAction(raw)).toMatchObject({
 			detail: "see **this**",
-			actor: { id: "member1", name: "Someone", avatarUrl: null },
+			actor: null,
+			list: { id: "todo", name: "To Do" },
 		});
 	});
 

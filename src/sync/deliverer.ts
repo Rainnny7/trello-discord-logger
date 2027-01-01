@@ -25,7 +25,7 @@ export class Deliverer {
 	readonly #options: DelivererOptions;
 	readonly #busyLinks = new Set<number>();
 	// Held in memory only: after a restart it is worth trying straight away.
-	readonly #retries = new Map<number, { attempts: number; retryAt: number }>();
+	readonly #retries = new Map<number, { attempts: number; retryAt: number; rowIds: number[] }>();
 	#stopped = false;
 
 	constructor(options: DelivererOptions) {
@@ -48,7 +48,7 @@ export class Deliverer {
 		const started: Promise<void>[] = [];
 		for (const [linkId, rows] of queued) {
 			const retryAt = this.#retries.get(linkId)?.retryAt ?? 0;
-			if (!this.#busyLinks.has(linkId) && retryAt <= now && this.#nextGroup(rows)) {
+			if (!this.#busyLinks.has(linkId) && retryAt <= now && this.#nextGroup(linkId, rows)) {
 				started.push(this.#deliverLink(linkId));
 			}
 		}
@@ -56,7 +56,13 @@ export class Deliverer {
 	}
 
 	// Only the group holding the oldest event may go, which keeps a link's posts in order.
-	#nextGroup(rows: QueuedRow[]): number[] | null {
+	#nextGroup(linkId: number, rows: QueuedRow[]): number[] | null {
+		// A retry must hold exactly what was tried before, or Discord cannot recognise it as a repeat.
+		const attemptedIds = this.#retries.get(linkId)?.rowIds ?? [];
+		const attempted = rows.filter((row) => attemptedIds.includes(row.id));
+		if (attempted.length > 0) {
+			return attempted.map((row) => row.id);
+		}
 		const oldest = rows[0];
 		if (!oldest) {
 			return null;
@@ -78,7 +84,11 @@ export class Deliverer {
 				// Looked up each round, because the link may be paused or removed while a post is in flight.
 				const link = links.listActive().find((candidate) => candidate.id === linkId);
 				const rowIds =
-					link && this.#nextGroup(queue.listRows().filter((row) => row.linkId === linkId));
+					link &&
+					this.#nextGroup(
+						linkId,
+						queue.listRows().filter((row) => row.linkId === linkId),
+					);
 				if (!link || !rowIds) {
 					return;
 				}
@@ -97,7 +107,7 @@ export class Deliverer {
 						FIRST_RETRY_DELAY_MS * 2 ** (attempts - 1),
 						MAXIMUM_RETRY_DELAY_MS,
 					);
-					this.#retries.set(linkId, { attempts, retryAt: Date.now() + delayMs });
+					this.#retries.set(linkId, { attempts, retryAt: Date.now() + delayMs, rowIds });
 					return;
 				}
 			}

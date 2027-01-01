@@ -15,7 +15,9 @@ import { FakeTrello } from "./fakeTrello.js";
 let database: DatabaseSync;
 let links: LinkRepository;
 let trello: FakeTrello;
+let attempts: (string | null)[][];
 let posts: { channel: string; texts: (string | null)[] }[];
+let listNames: (string | undefined)[];
 let result: DeliveryResult;
 let service: SyncService;
 
@@ -25,7 +27,9 @@ function createService(): SyncService {
 		links,
 		trello: trello as unknown as TrelloClient,
 		publish: async (link, events) => {
+			attempts.push(events.map((event) => event.detail));
 			if (result === "sent") {
+				listNames.push(...events.map((event) => event.list?.name));
 				posts.push({ channel: link.channelId, texts: events.map((event) => event.detail) });
 			}
 			return result;
@@ -53,6 +57,8 @@ beforeEach(() => {
 	links = new LinkRepository(database);
 	trello = new FakeTrello();
 	posts = [];
+	attempts = [];
+	listNames = [];
 	result = "sent";
 	service = createService();
 });
@@ -144,6 +150,32 @@ describe("SyncService", () => {
 		expect(posts).toEqual([{ channel: "channel1", texts: ["kept"] }]);
 		await wait(60);
 		expect(posts).toHaveLength(1);
+	});
+
+	it("retries exactly the group it tried before, then posts what arrived since", async () => {
+		link();
+		result = "retry";
+		service.start();
+		await wait(1);
+		trello.comment("first");
+		await wait(35);
+		expect(attempts.length).toBeGreaterThan(0);
+		trello.comment("second");
+		await wait(40);
+		expect(attempts.every((texts) => texts.join() === "first")).toBe(true);
+		result = "sent";
+		await wait(120);
+		expect(posts.map((post) => post.texts)).toEqual([["first"], ["second"]]);
+	});
+
+	it("names the list a card is in when the action does not", async () => {
+		link();
+		service.start();
+		await wait(1);
+		trello.comment("where");
+		trello.comment("unknown card", "card9");
+		await wait(40);
+		expect(listNames).toEqual(["To Do", undefined]);
 	});
 
 	it("removes the link when the channel is gone", async () => {

@@ -21,6 +21,10 @@ export const EVENT_CATEGORIES = [
 /** A category of change, used by per-link event filters. */
 export type EventCategory = (typeof EVENT_CATEGORIES)[number];
 
+/** What happened, for changes that deserve their own icon rather than their category's. */
+export type ChangeKind =
+	"created" | "edited" | "archived" | "restored" | "deleted" | "completed" | "reopened";
+
 /** A named Trello object, such as a board, list or label. */
 export interface TrelloReference {
 	id: string;
@@ -42,11 +46,21 @@ export interface BoardEvent {
 	/** Trello action id, which increases over time. */
 	id: string;
 	category: EventCategory;
+	/** Null when the category says enough. */
+	kind: ChangeKind | null;
 	board: TrelloReference & { url: string };
 	card: TrelloCardReference | null;
-	actor: { id: string; name: string; avatarUrl: string | null };
-	/** Past-tense sentence fragment without the actor or card, e.g. "moved from **To Do** to **Done**". Discord markdown, already escaped. */
+	/** The list the card was in after the change, or null if that is not known for certain. */
+	list: TrelloReference | null;
+	/** Who made the change, or null if Trello does not say. */
+	actor: TrelloReference | null;
+	/**
+	 * Past-tense sentence fragment without the actor or card, e.g. "moved from **To Do** to **Done**". Must also
+	 * read well on its own if there is no actor. Discord markdown, already escaped.
+	 */
 	summary: string;
+	/** Names that complete the summary, such as the items added to a checklist. Raw and unescaped. */
+	items: string[];
 	/** Longer user text such as a comment or new description. Raw and unescaped. */
 	detail: string | null;
 	/** ISO 8601 time of the change. */

@@ -4,7 +4,7 @@ A self-hosted Discord bot that logs Trello board activity to your Discord channe
 
 - No domain, open port or webhook setup: the bot checks Trello every 15 seconds.
 - Filter each connection by type of change, list or label.
-- A burst of edits by one person to a card becomes one message.
+- A burst of edits to a card becomes one short message. Further changes within 10 minutes are added to it, as long as nothing newer is in the channel.
 - Changes made while the bot is offline are posted when it comes back, as far as Trello's history allows.
 
 ## Setup
@@ -61,7 +61,7 @@ Cards, moves, comments, checklists, labels, members, dates, attachments, lists a
 
 Trello leaves some changes out of the history the bot reads:
 
-- **Label changes and checklist items added, renamed or removed** are found by comparing the board with the previous check. These messages say "Someone", because Trello doesn't say who made the change, and a change undone between two checks is missed.
+- **Label changes and checklist items added, renamed or removed** are found by comparing the board with the previous check. These are posted without a name, because Trello doesn't say who made the change. A change undone between two checks is missed.
 - **Edited or deleted comments and members removed from a board** aren't logged.
 
 ## Settings

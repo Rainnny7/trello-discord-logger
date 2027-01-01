@@ -5,6 +5,7 @@
  */
 import { loadConfig } from "./config.js";
 import { DiscordBot } from "./discord/discordBot.js";
+import { CardMessageRepository } from "./storage/cardMessageRepository.js";
 import { openDatabase } from "./storage/database.js";
 import { LinkRepository } from "./storage/linkRepository.js";
 import { SyncService } from "./sync/syncService.js";
@@ -26,7 +27,12 @@ async function main(): Promise<void> {
 
 	const database = openDatabase(config.DATABASE_PATH);
 	const links = new LinkRepository(database);
-	const bot = new DiscordBot({ token: config.DISCORD_TOKEN, links, trello });
+	const bot = new DiscordBot({
+		token: config.DISCORD_TOKEN,
+		links,
+		cardMessages: new CardMessageRepository(database),
+		trello,
+	});
 	const sync = new SyncService({
 		database,
 		links,

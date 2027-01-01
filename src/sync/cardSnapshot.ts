@@ -7,9 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { BoardSnapshot, SnapshotRepository } from "../storage/snapshotRepository.js";
 import { escapeMarkdown } from "../trello/markdown.js";
 import type { TrelloCardSnapshot, TrelloClient } from "../trello/trelloClient.js";
-import type { BoardEvent, EventCategory, TrelloLabel } from "../trello/types.js";
-
-const MAXIMUM_LISTED_ITEMS = 5;
+import type { BoardEvent, ChangeKind, EventCategory, TrelloLabel } from "../trello/types.js";
 
 /** One look at a board's cards and what differs from the stored snapshot. */
 export interface CardChanges {
@@ -52,26 +50,29 @@ function bold(name: string, fallback: string): string {
 	return escaped ? `**${escaped}**` : fallback;
 }
 
-function listItems(names: string[]): string {
-	const listed = names.slice(0, MAXIMUM_LISTED_ITEMS).map((name) => bold(name, "an item"));
-	const hidden = names.length - listed.length;
-	return hidden > 0 ? `${listed.join(", ")} and ${hidden} more` : listed.join(", ");
+/** One difference, worded without an author because Trello does not say who made it. */
+interface CardChange {
+	category: EventCategory;
+	kind?: ChangeKind;
+	summary: string;
+	items?: string[];
+	removedLabelId?: string;
 }
 
 function describeChanges(
 	previous: BoardSnapshot[string],
 	card: TrelloCardSnapshot,
 	labels: Map<string, TrelloLabel>,
-): { category: EventCategory; summary: string; removedLabelId?: string }[] {
-	const changes: { category: EventCategory; summary: string; removedLabelId?: string }[] = [];
-	const labelName = (id: string) => bold(labels.get(id)?.name || labels.get(id)?.color || "", "a label");
+): CardChange[] {
+	const changes: CardChange[] = [];
+	const labelName = (id: string) => bold(labels.get(id)?.name || labels.get(id)?.color || "", "(unnamed)");
 	for (const id of card.idLabels.filter((id) => !previous.labelIds.includes(id))) {
-		changes.push({ category: "labels", summary: `added the label ${labelName(id)}` });
+		changes.push({ category: "labels", summary: `Label ${labelName(id)} added` });
 	}
 	for (const id of previous.labelIds.filter((id) => !card.idLabels.includes(id))) {
 		changes.push({
 			category: "labels",
-			summary: `removed the label ${labelName(id)}`,
+			summary: `Label ${labelName(id)} removed`,
 			removedLabelId: id,
 		});
 	}
@@ -81,21 +82,21 @@ function describeChanges(
 		const name = bold(checklist.name, "a checklist");
 		const added = checklist.checkItems.filter((item) => before[item.id] === undefined);
 		if (added.length > 0) {
-			const items = listItems(added.map((item) => item.name));
-			changes.push({ category: "checklists", summary: `added ${items} to ${name}` });
+			const items = added.map((item) => item.name);
+			changes.push({ category: "checklists", summary: `Added to ${name}`, items });
 		}
 		for (const item of checklist.checkItems) {
 			const oldName = before[item.id];
 			if (oldName !== undefined && oldName !== item.name) {
-				const summary = `renamed the item ${bold(oldName, "(unnamed)")} to ${bold(item.name, "(unnamed)")} in ${name}`;
-				changes.push({ category: "checklists", summary });
+				const summary = `Item ${bold(oldName, "(unnamed)")} renamed to ${bold(item.name, "(unnamed)")} in ${name}`;
+				changes.push({ category: "checklists", kind: "edited", summary });
 			}
 		}
 		const currentIds = new Set(checklist.checkItems.map((item) => item.id));
 		const removed = Object.entries(before).filter(([id]) => !currentIds.has(id));
 		if (removed.length > 0) {
-			const items = listItems(removed.map(([, itemName]) => itemName));
-			changes.push({ category: "checklists", summary: `removed ${items} from ${name}` });
+			const items = removed.map(([, itemName]) => itemName);
+			changes.push({ category: "checklists", summary: `Removed from ${name}`, items });
 		}
 	}
 	return changes;
@@ -130,19 +131,24 @@ export class CardSnapshotWatcher {
 		);
 		const occurredAt = new Date(readAt + this.#trello.clockOffsetMs).toISOString();
 		const events = changed.flatMap(({ card, before }) =>
-			describeChanges(before, card, labels).map(({ category, summary, removedLabelId }) => ({
-				id: `snapshot-${randomUUID()}`,
-				category,
-				board: { id: boardId, name: boardName, url: `https://trello.com/b/${boardId}` },
-				card: { id: card.id, name: card.name, url: `https://trello.com/c/${card.shortLink}` },
-				// Trello does not say who made these changes.
-				actor: { id: "unknown", name: "Someone", avatarUrl: null },
-				summary,
-				detail: null,
-				occurredAt,
-				listIds: [card.idList],
-				labelIds: removedLabelId ? [...card.idLabels, removedLabelId] : card.idLabels,
-			})),
+			describeChanges(before, card, labels).map(
+				({ category, kind, summary, items, removedLabelId }) => ({
+					id: `snapshot-${randomUUID()}`,
+					category,
+					kind: kind ?? null,
+					board: { id: boardId, name: boardName, url: `https://trello.com/b/${boardId}` },
+					card: { id: card.id, name: card.name, url: `https://trello.com/c/${card.shortLink}` },
+					// Only the list's id is known here. The poller fills in the list.
+					list: null,
+					actor: null,
+					summary,
+					items: items ?? [],
+					detail: null,
+					occurredAt,
+					listIds: [card.idList],
+					labelIds: removedLabelId ? [...card.idLabels, removedLabelId] : card.idLabels,
+				}),
+			),
 		);
 		return {
 			cards,

@@ -62,7 +62,6 @@ export interface TrelloActionMember {
 	id?: string;
 	fullName?: string;
 	username?: string;
-	avatarUrl?: string | null;
 }
 
 /** One entry of Trello's action log. */

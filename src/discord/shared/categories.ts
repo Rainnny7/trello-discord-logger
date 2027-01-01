@@ -1,9 +1,9 @@
 /**
- * Friendly names and colours for each category of Trello change.
+ * Friendly names, icons and colours for Trello changes.
  *
  * @author Braydon (Rainnny)
  */
-import type { EventCategory } from "../../trello/types.js";
+import type { ChangeKind, EventCategory } from "../../trello/types.js";
 
 /** How one category appears in the settings panel and in activity messages. */
 export interface CategoryStyle {
@@ -75,6 +75,17 @@ export const CATEGORY_STYLES: Record<EventCategory, CategoryStyle> = {
 		emoji: "📌",
 		accentColor: 0xf87168,
 	},
+};
+
+/** Icons for changes that should stand out from the rest of their category. */
+export const CHANGE_EMOJIS: Record<ChangeKind, string> = {
+	created: "🆕",
+	edited: "✏️",
+	archived: "📦",
+	restored: "♻️",
+	deleted: "🗑️",
+	completed: "✅",
+	reopened: "🔲",
 };
 
 /** Trello blue, used when a message covers several categories and for the bot's own panels. */

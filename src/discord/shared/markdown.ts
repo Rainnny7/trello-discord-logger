@@ -26,13 +26,18 @@ function escapeInline(text: string): string {
 	return text.replace(/[\\*_~`|<>[\]()#@]|:(?=\/\/)/g, "\\$&");
 }
 
+/** Stops an already escaped line from turning into a list. */
+export function escapeListMarker(line: string): string {
+	return line.replace(/^([-+])/, "\\$1").replace(/^(\d+)\./, "$1\\.");
+}
+
 /** Shortens and escapes a one-line name, such as a card, board or person. */
 export function formatName(name: string, maxLength: number): string {
 	const singleLine = name.replace(/\s+/g, " ").trim();
 	return escapeInline(truncate(singleLine || "Unnamed", maxLength));
 }
 
-/** Returns a URL that is safe inside a masked link or thumbnail, or null if it is unusable. */
+/** Returns a URL that is safe inside a masked link or button, or null if it is unusable. */
 export function toSafeUrl(url: string | null): string | null {
 	if (!url || !URL.canParse(url)) {
 		return null;
@@ -67,11 +72,8 @@ export function formatQuote(text: string, maxLength: number, maxLines: number): 
 			.split(URL_PATTERN)
 			// Splitting on a capture group puts the URLs at odd positions. Escaping those would break them.
 			.map((part, position) => (position % 2 === 1 ? part : escapeInline(part)))
-			.join("")
-			// Stops a line from turning into a list.
-			.replace(/^([-+])/, "\\$1")
-			.replace(/^(\d+)\./, "$1\\.");
-		return `> ${escapedLine}`;
+			.join("");
+		return `> ${escapeListMarker(escapedLine)}`;
 	});
 	const quote = quotedLines.join("\n");
 	return hasHiddenLines && !quote.endsWith("…") ? `${quote} …` : quote;

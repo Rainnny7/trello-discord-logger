@@ -107,6 +107,7 @@ export class LinkRepository implements LinkStore {
 			);
 		if (updated.paused) {
 			this.#database.prepare("DELETE FROM queued_events WHERE link_id = ?").run(id);
+			this.#database.prepare("DELETE FROM card_messages WHERE link_id = ?").run(id);
 		}
 		return this.get(guildId, id);
 	}

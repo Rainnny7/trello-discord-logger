@@ -159,11 +159,13 @@ export class BoardPoller {
 			await this.#addPlacements(boardId, events, changes?.cards ?? []);
 		}
 
+		await this.#addLists(boardId, [...events, ...(changes?.events ?? [])], changes?.cards ?? []);
+
 		runInTransaction(database, () => {
 			const now = Date.now();
 			const enqueue = (link: ActiveBoardLink, event: BoardEvent) => {
 				if (matchesFilters(link, event)) {
-					queue.enqueue(link.id, `${event.actor.id}:${event.card?.id ?? ""}`, event, now);
+					queue.enqueue(link.id, event.card?.id ?? "", event, now);
 				}
 			};
 			const renamedTo = actions.findLast(
@@ -206,6 +208,20 @@ export class BoardPoller {
 				this.#failingSnapshots.add(boardId);
 			}
 			return null;
+		}
+	}
+
+	// Most actions do not name the card's list. It is only for show, so events go without it if Trello fails.
+	async #addLists(boardId: string, events: BoardEvent[], visible: TrelloCardPlacement[]): Promise<void> {
+		const listIds = new Map(visible.map((card) => [card.id, card.idList]));
+		const incomplete = events.filter((event) => !event.list && event.card && listIds.has(event.card.id));
+		if (incomplete.length === 0) {
+			return;
+		}
+		const lists = await this.#options.trello.getLists(boardId).catch(() => []);
+		for (const event of incomplete) {
+			const listId = event.card && listIds.get(event.card.id);
+			event.list = lists.find((list) => list.id === listId) ?? null;
 		}
 	}
 

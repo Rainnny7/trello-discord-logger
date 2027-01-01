@@ -5,10 +5,11 @@
  */
 import type { TrelloAction, TrelloActionObject } from "./actionTypes.js";
 import { escapeMarkdown } from "./markdown.js";
-import type { BoardEvent, EventCategory, TrelloCardReference } from "./types.js";
+import type { BoardEvent, ChangeKind, EventCategory, TrelloCardReference, TrelloReference } from "./types.js";
 
 interface Description {
 	category: EventCategory;
+	kind?: ChangeKind;
 	summary: string;
 	detail?: string | null;
 }
@@ -33,24 +34,27 @@ function describeCardUpdate({ data }: TrelloAction): Description | null {
 	const old = data.old ?? {};
 	const card = data.card ?? {};
 	if ("closed" in old) {
-		return { category: "cards", summary: card.closed ? "archived the card" : "unarchived the card" };
+		return card.closed
+			? { category: "cards", kind: "archived", summary: "archived the card" }
+			: { category: "cards", kind: "restored", summary: "unarchived the card" };
 	}
 	if ("idList" in old) {
 		return {
 			category: "moves",
-			summary: `moved the card from ${bold(data.listBefore, "a list")} to ${bold(data.listAfter, "another list")}`,
+			summary: `moved from ${bold(data.listBefore, "a list")} to ${bold(data.listAfter, "another list")}`,
 		};
 	}
 	if ("name" in old) {
 		return {
 			category: "cards",
+			kind: "edited",
 			summary: `renamed the card from ${bold(old, "an untitled card")} to ${bold(card, "an untitled card")}`,
 		};
 	}
 	if ("desc" in old) {
 		return card.desc
-			? { category: "cards", summary: "changed the description", detail: card.desc }
-			: { category: "cards", summary: "removed the description" };
+			? { category: "cards", kind: "edited", summary: "changed the description", detail: card.desc }
+			: { category: "cards", kind: "edited", summary: "removed the description" };
 	}
 	const changes: string[] = [];
 	if ("start" in old) {
@@ -62,18 +66,29 @@ function describeCardUpdate({ data }: TrelloAction): Description | null {
 	if ("dueComplete" in old) {
 		changes.push(`marked the due date ${card.dueComplete ? "complete" : "incomplete"}`);
 	}
-	return changes.length > 0 ? { category: "dates", summary: changes.join(" and ") } : null;
+	if (changes.length === 0) {
+		return null;
+	}
+	const isCompleted = "dueComplete" in old && card.dueComplete === true;
+	return {
+		category: "dates",
+		kind: isCompleted ? "completed" : undefined,
+		summary: changes.join(" and "),
+	};
 }
 
 function describeListUpdate({ data }: TrelloAction): Description | null {
 	const old = data.old ?? {};
 	if ("closed" in old) {
-		const verb = data.list?.closed ? "archived" : "unarchived";
-		return { category: "lists", summary: `${verb} the list ${bold(data.list, "(unnamed)")}` };
+		const list = bold(data.list, "(unnamed)");
+		return data.list?.closed
+			? { category: "lists", kind: "archived", summary: `archived the list ${list}` }
+			: { category: "lists", kind: "restored", summary: `unarchived the list ${list}` };
 	}
 	if ("name" in old) {
 		return {
 			category: "lists",
+			kind: "edited",
 			summary: `renamed the list ${bold(old, "(unnamed)")} to ${bold(data.list, "(unnamed)")}`,
 		};
 	}
@@ -94,7 +109,7 @@ function describeCardMember(action: TrelloAction, added: boolean): Description {
 	const member = bold({ name }, "a member");
 	return {
 		category: "members",
-		summary: added ? `added ${member} to the card` : `removed ${member} from the card`,
+		summary: added ? `added ${member}` : `removed ${member}`,
 	};
 }
 
@@ -108,16 +123,21 @@ function describe(action: TrelloAction): Description | null {
 	switch (action.type) {
 		case "createCard":
 		case "emailCard":
-			return { category: "cards", summary: `created the card in ${list}` };
+			return { category: "cards", kind: "created", summary: "created the card" };
 		case "copyCard":
 			return {
 				category: "cards",
-				summary: `copied the card from ${bold(data.cardSource, "another card")} into ${list}`,
+				kind: "created",
+				summary: `copied the card from ${bold(data.cardSource, "another card")}`,
 			};
 		case "convertToCardFromCheckItem":
-			return { category: "cards", summary: "converted a checklist item into this card" };
+			return {
+				category: "cards",
+				kind: "created",
+				summary: "converted a checklist item into this card",
+			};
 		case "deleteCard":
-			return { category: "cards", summary: `deleted the card from ${list}` };
+			return { category: "cards", kind: "deleted", summary: "deleted the card" };
 		case "updateCard":
 			return describeCardUpdate(action);
 		case "moveCardFromBoard":
@@ -141,14 +161,22 @@ function describe(action: TrelloAction): Description | null {
 			return data.old && "name" in data.old
 				? {
 						category: "checklists",
+						kind: "edited",
 						summary: `renamed the checklist ${bold(data.old, "(unnamed)")} to ${checklist}`,
 					}
 				: null;
 		case "updateCheckItemStateOnCard":
-			return {
-				category: "checklists",
-				summary: `${data.checkItem?.state === "complete" ? "completed" : "unchecked"} ${checkItem} in ${checklist}`,
-			};
+			return data.checkItem?.state === "complete"
+				? {
+						category: "checklists",
+						kind: "completed",
+						summary: `completed ${checkItem} in ${checklist}`,
+					}
+				: {
+						category: "checklists",
+						kind: "reopened",
+						summary: `unchecked ${checkItem} in ${checklist}`,
+					};
 		case "addMemberToCard":
 			return describeCardMember(action, true);
 		case "removeMemberFromCard":
@@ -162,7 +190,7 @@ function describe(action: TrelloAction): Description | null {
 		case "deleteAttachmentFromCard":
 			return { category: "attachments", summary: `removed the attachment ${attachment}` };
 		case "createList":
-			return { category: "lists", summary: `created the list ${list}` };
+			return { category: "lists", kind: "created", summary: `created the list ${list}` };
 		case "updateList":
 			return describeListUpdate(action);
 		case "moveListFromBoard":
@@ -179,6 +207,7 @@ function describe(action: TrelloAction): Description | null {
 			return data.old && "name" in data.old
 				? {
 						category: "board",
+						kind: "edited",
 						summary: `renamed the board from ${bold(data.old, "(unnamed)")} to ${bold(data.board, "(unnamed)")}`,
 					}
 				: null;
@@ -213,6 +242,15 @@ function cardReference(action: TrelloAction): TrelloCardReference | null {
 	};
 }
 
+function listAfterChange({ type, data }: TrelloAction): TrelloReference | null {
+	const list = data.listAfter ?? data.list;
+	// A card that left the board is no longer in any of its lists.
+	if (!data.card || type === "moveCardFromBoard" || !list?.id || !list.name) {
+		return null;
+	}
+	return { id: list.id, name: list.name };
+}
+
 /** Normalises one raw action, or returns null for changes that are not worth logging. */
 export function mapAction(action: TrelloAction): BoardEvent | null {
 	const board = action.data.board;
@@ -221,23 +259,24 @@ export function mapAction(action: TrelloAction): BoardEvent | null {
 		return null;
 	}
 	const { data, memberCreator } = action;
+	const actorId = memberCreator?.id ?? action.idMemberCreator;
+	const actorName = memberCreator?.fullName || memberCreator?.username;
 	const listIds = [data.list?.id, data.listBefore?.id, data.listAfter?.id, data.card?.idList];
 	return {
 		id: action.id,
 		category: description.category,
+		kind: description.kind ?? null,
 		board: {
 			id: board.id,
 			name: board.name ?? "Unknown board",
 			url: `https://trello.com/b/${board.shortLink ?? board.id}`,
 		},
 		card: cardReference(action),
-		actor: {
-			id: memberCreator?.id ?? action.idMemberCreator ?? "unknown",
-			name: memberCreator?.fullName || memberCreator?.username || "Someone",
-			// Trello returns a base address; the size has to be appended to get an image.
-			avatarUrl: memberCreator?.avatarUrl ? `${memberCreator.avatarUrl}/50.png` : null,
-		},
+		list: listAfterChange(action),
+		// Trello does not always say who made a change.
+		actor: actorId && actorName ? { id: actorId, name: actorName } : null,
 		summary: description.summary,
+		items: [],
 		detail: description.detail || null,
 		occurredAt: action.date,
 		listIds: [...new Set(listIds.filter((id) => id !== undefined))],
