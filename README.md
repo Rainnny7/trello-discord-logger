@@ -32,7 +32,7 @@ git clone https://github.com/Rainnny7/trello-discord-logger.git
 cd trello-discord-logger
 cp .env.example .env
 # Fill in DISCORD_TOKEN, TRELLO_API_KEY and TRELLO_TOKEN in .env
-docker compose up -d --build
+docker compose up -d
 docker compose logs bot
 ```
 
@@ -80,10 +80,11 @@ Set these in `.env`, then run `docker compose up -d` again.
 
 ```sh
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-Connections are kept in the `bot-data` Docker volume. `docker compose down` keeps it, but `docker compose down -v` deletes it.
+Connections are kept in the `data` folder next to `docker-compose.yml`. Back up that folder to keep them safe.
 
 ## Development
 

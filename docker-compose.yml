@@ -1,11 +1,11 @@
 services:
     bot:
-        build: .
+        image: ghcr.io/rainnny7/trello-discord-logger:latest
         env_file: .env
         environment:
             DATABASE_PATH: /app/data/bot.db
         volumes:
-            - bot-data:/app/data
+            - ./data:/app/data
         restart: unless-stopped
         init: true
         stop_grace_period: 30s
@@ -14,6 +14,3 @@ services:
             options:
                 max-size: 10m
                 max-file: "3"
-
-volumes:
-    bot-data:
