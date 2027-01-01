@@ -13,6 +13,8 @@ const PANEL_ACTIONS = [
 	"pause",
 	"resume",
 	"test",
+	"move",
+	"move-to",
 	"disconnect",
 	"disconnect-confirm",
 ] as const;

@@ -1,15 +1,18 @@
 /**
- * Checks whether the bot can post in a channel, and describes a link's status.
+ * Checks whether the bot can post in a channel.
  *
  * @author Braydon (Rainnny)
  */
-import { type Guild, type GuildBasedChannel, PermissionFlagsBits } from "discord.js";
-import type { BoardLink } from "../../storage/types.js";
+import { ChannelType, type Guild, type GuildBasedChannel, PermissionFlagsBits } from "discord.js";
+import { UserFacingError } from "./messages.js";
 
 const PERMISSION_NAMES = {
 	ViewChannel: "View Channel",
 	SendMessages: "Send Messages",
 };
+
+/** Channel types a board can be logged to. */
+export const LOG_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement] as const;
 
 /** The minimum permissions needed to post activity, also used for the invite URL. */
 export const REQUIRED_PERMISSIONS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages];
@@ -25,15 +28,21 @@ export function getMissingPermissions(channel: GuildBasedChannel): string[] {
 		.map(([, name]) => name);
 }
 
-/** Describes in plain text whether a link is posting, paused or blocked. */
-export function describeStatus(guild: Guild, link: BoardLink): string {
-	const channel = guild.channels.cache.get(link.channelId);
-	const missingPermissions = channel ? getMissingPermissions(channel) : [];
+/** Throws an error explaining what to fix unless the bot can log to a channel. */
+export function requireLogChannel(guild: Guild, channelId: string): void {
+	const channel = guild.channels.cache.get(channelId);
 	if (!channel) {
-		return "⚠️ I can't find this channel";
+		throw new UserFacingError(
+			`I can't see <#${channelId}>. Give me **View Channel** and **Send Messages** there, or choose a text or announcement channel.`,
+		);
 	}
+	if (!LOG_CHANNEL_TYPES.some((type) => type === channel.type)) {
+		throw new UserFacingError("Choose a text or announcement channel.");
+	}
+	const missingPermissions = getMissingPermissions(channel);
 	if (missingPermissions.length > 0) {
-		return `⚠️ Can't post, missing ${missingPermissions.join(" and ")}`;
+		throw new UserFacingError(
+			`I can't post in <#${channelId}>. Give me **${missingPermissions.join("** and **")}** there, then try again.`,
+		);
 	}
-	return link.paused ? "⏸️ Paused" : "🟢 Active";
 }

@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { type Client, DiscordAPIError } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityPublisher } from "../../src/discord/activity/activityPublisher.js";
+import { ServerAllowlist } from "../../src/discord/shared/serverAllowlist.js";
 import { CardMessageRepository } from "../../src/storage/cardMessageRepository.js";
 import { openDatabase } from "../../src/storage/database.js";
 import { LinkRepository } from "../../src/storage/linkRepository.js";
@@ -55,7 +56,8 @@ afterEach(() => {
 });
 
 // A new publisher each time also shows that nothing relies on memory, as after a restart.
-const createPublisher = () => new ActivityPublisher(client, new CardMessageRepository(database));
+const createPublisher = (allowedGuildIds: string[] = []) =>
+	new ActivityPublisher(client, new CardMessageRepository(database), new ServerAllowlist(allowedGuildIds));
 const publish = (publisher = createPublisher(), ...events: ReturnType<typeof createEvent>[]) =>
 	publisher.publish(link, events.length > 0 ? events : [createEvent()]);
 const publishChange = (id: string, overrides: Parameters<typeof createEvent>[0] = {}) =>
@@ -99,6 +101,14 @@ describe("publish", () => {
 		expect((await publish()).result).toBe("retry");
 		guilds.delete("guild1");
 		expect((await publish()).result).toBe("gone");
+	});
+
+	it("holds changes for a server that is not allowed, even one the bot has left", async () => {
+		const publisher = createPublisher(["guild2"]);
+		expect((await publish(publisher)).result).toBe("retry");
+		guilds.delete("guild1");
+		expect((await publish(publisher)).result).toBe("retry");
+		expect(send).not.toHaveBeenCalled();
 	});
 
 	it("logs a repeated failure once until the channel recovers", async () => {

@@ -17,7 +17,7 @@ import { EVENT_CATEGORIES, type TrelloLabel, type TrelloReference } from "../../
 import { CATEGORY_STYLES, NEUTRAL_ACCENT_COLOR } from "../shared/categories.js";
 import { formatName, truncate } from "../shared/markdown.js";
 import { createNotice, createText } from "../shared/messages.js";
-import { buildPanelId, type PanelPages } from "./customId.js";
+import { buildPanelId, buildPickerPageId, type PanelPages } from "./customId.js";
 import { createPageButtons, getPage } from "./paging.js";
 
 const LABEL_EMOJIS: Record<string, string> = {
@@ -36,6 +36,7 @@ const LABEL_EMOJIS: Record<string, string> = {
 /** Everything the panel shows. Lists or labels are null when Trello could not be reached. */
 export interface SettingsPanelView {
 	link: BoardLink;
+	/** The link's health, as markdown. */
 	status: string;
 	lists: TrelloReference[] | null;
 	labels: TrelloLabel[] | null;
@@ -75,7 +76,7 @@ export function renderSettingsPanel(view: SettingsPanelView): ContainerBuilder {
 	container
 		.addTextDisplayComponents(
 			createText(
-				`### ${formatName(link.boardName, 100)}\nPosting to <#${link.channelId}> · ${view.status}\n-# Changes save straight away. With no lists or labels selected, all of them are logged.`,
+				`### ${formatName(link.boardName, 100)}\nChannel: <#${link.channelId}>\n${view.status}\n-# Changes save straight away. With no lists or labels selected, all of them are logged.`,
 			),
 		)
 		.addSeparatorComponents(new SeparatorBuilder())
@@ -127,7 +128,7 @@ export function renderSettingsPanel(view: SettingsPanelView): ContainerBuilder {
 			);
 	}
 
-	return container.addSeparatorComponents(new SeparatorBuilder()).addActionRowComponents(
+	container.addSeparatorComponents(new SeparatorBuilder()).addActionRowComponents(
 		createButtonRow(
 			new ButtonBuilder()
 				.setCustomId(buildPanelId(link.paused ? "resume" : "pause", link.id, pages))
@@ -138,9 +139,21 @@ export function renderSettingsPanel(view: SettingsPanelView): ContainerBuilder {
 				.setLabel("Send test message")
 				.setStyle(ButtonStyle.Primary),
 			new ButtonBuilder()
+				.setCustomId(buildPanelId("move", link.id, pages))
+				.setLabel("Move")
+				.setStyle(ButtonStyle.Secondary),
+			new ButtonBuilder()
 				.setCustomId(buildPanelId("disconnect", link.id, pages))
 				.setLabel("Disconnect")
 				.setStyle(ButtonStyle.Danger),
+		),
+	);
+	return container.addActionRowComponents(
+		createButtonRow(
+			new ButtonBuilder()
+				.setCustomId(buildPickerPageId(0))
+				.setLabel("Back to all boards")
+				.setStyle(ButtonStyle.Secondary),
 		),
 	);
 }

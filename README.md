@@ -5,7 +5,7 @@ A self-hosted Discord bot that logs Trello board activity to your Discord channe
 - No domain, open port or webhook setup: the bot checks Trello every 15 seconds.
 - Filter each connection by type of change, list or label.
 - A burst of edits to a card becomes one short message. Further changes within 10 minutes are added to it, as long as nothing newer is in the channel.
-- Changes made while the bot is offline are posted when it comes back, as far as Trello's history allows.
+- Changes made while the bot is offline are posted when it comes back, [within limits](#backlog-limits).
 
 ## Setup
 
@@ -50,23 +50,31 @@ Run `/trello connect` in Discord and pick a board and a channel. A settings pane
 
 All commands need the **Manage Server** permission. Granting `/trello` to another role in Discord's Integrations settings doesn't bypass this.
 
-| Command           | What it does                              |
-| ----------------- | ----------------------------------------- |
-| `/trello connect` | Connect a board to a channel              |
-| `/trello manage`  | Change filters, pause, test or disconnect |
-| `/trello list`    | Show every connection in this server      |
+| Command           | What it does                                                       |
+| ----------------- | ------------------------------------------------------------------ |
+| `/trello connect` | Connect a board to a channel                                       |
+| `/trello manage`  | Change filters, move to another channel, pause, test or disconnect |
+| `/trello list`    | Show every connection in this server and whether it works          |
+
+The list and the settings panel show any problem and when it began, such as a missing channel permission or a board the bot can no longer read. They also show the last successful check and how many changes are waiting to be posted.
+
+To move a connection, press **Move** in its settings panel. It keeps its filters and waiting changes.
 
 > [!WARNING]
-> Anyone with Manage Server, in any server the bot is in, can connect any board its Trello account can see. Only add the bot to servers you trust, or use a Trello account with access to just the boards you need.
+> Anyone with Manage Server, in any server the bot is in, can connect any board its Trello account can see. Only add the bot to servers you trust, limit it with `ALLOWED_GUILD_IDS`, or use a Trello account with access to just the boards you need.
 
 ## What gets logged
 
-Cards, moves, comments, checklists, labels, members, dates, attachments, lists and board changes.
+Cards, moves, comments, checklists, labels, members, dates, attachments, lists and board changes. This includes boards being closed or reopened, labels being created or deleted, and due dates and assignees on checklist items.
 
 Trello leaves some changes out of the history the bot reads:
 
-- **Label changes and checklist items added, renamed or removed** are found by comparing the board with the previous check. These are posted without a name, because Trello doesn't say who made the change. A change undone between two checks is missed.
+- **Label changes, and checklist item changes other than ticking one,** are found by comparing the board with the previous check. These are posted without a name, because Trello doesn't say who made the change. A change undone between two checks is missed.
 - **Edited or deleted comments and members removed from a board** aren't logged.
+
+### Backlog limits
+
+If changes can't be posted, or the bot was offline, up to 100 changes per connection are kept for 24 hours. Anything beyond that is replaced by a single "N older changes skipped" line.
 
 ## Settings
 
@@ -79,6 +87,9 @@ Set these in `.env`, then run `docker compose up -d` again.
 | `TRELLO_TOKEN`          | required | Trello token                                   |
 | `POLL_INTERVAL_SECONDS` | `15`     | How often to check Trello                      |
 | `GROUP_WINDOW_SECONDS`  | `10`     | Quiet time before a group of changes is posted |
+| `ALLOWED_GUILD_IDS`     | all      | Server IDs to work in, separated by commas     |
+
+In servers missing from `ALLOWED_GUILD_IDS`, the bot refuses commands and posts nothing. It doesn't leave them or delete their connections, which carry on if you allow the server again. To copy a server's ID, turn on Developer Mode in Discord's settings and right-click the server.
 
 ## Updating
 

@@ -56,6 +56,20 @@ describe("renderSettingsPanel", () => {
 		expect(serialised).toContain("Clear missing");
 	});
 
+	it("accepts long names made of emoji", () => {
+		const name = `a${"👩‍🚀🏷️😀".repeat(60)}`;
+		const panel = renderSettingsPanel({
+			link: createLink({ boardName: name }),
+			status: "🟢 Active",
+			lists: [{ id: "list1", name }],
+			labels: [{ id: "label1", name, color: "red" }],
+			pages: { lists: 0, labels: 0 },
+			notice: null,
+		}).toJSON();
+		// JSON.stringify writes half an emoji as an escape.
+		expect(JSON.stringify(panel)).not.toMatch(/\\ud[89a-f]/);
+	});
+
 	it("still offers the basic controls when Trello is unavailable", () => {
 		const panel = renderSettingsPanel({
 			link: createLink({ listIds: ["list1"] }),

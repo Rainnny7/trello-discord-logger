@@ -5,15 +5,17 @@
  */
 import {
 	type ButtonInteraction,
+	type ChannelSelectMenuInteraction,
 	ComponentType,
 	type ContainerBuilder,
 	type Guild,
 	type StringSelectMenuInteraction,
 } from "discord.js";
-import type { BoardLink, LinkFilters, LinkStore } from "../../storage/types.js";
+import type { BoardLink, HealthStore, LinkFilters, LinkStore } from "../../storage/types.js";
 import { type BoardEvent, EVENT_CATEGORIES, type TrelloDirectory } from "../../trello/types.js";
 import type { ActivityPublisher } from "../activity/activityPublisher.js";
-import { describeStatus, getMissingPermissions } from "../shared/channelAccess.js";
+import { getMissingPermissions, requireLogChannel } from "../shared/channelAccess.js";
+import { describeStatus } from "../shared/linkStatus.js";
 import { formatName } from "../shared/markdown.js";
 import { createNotice, toMessage, UserFacingError } from "../shared/messages.js";
 import {
@@ -24,22 +26,33 @@ import {
 	parsePickerPageId,
 } from "./customId.js";
 import { renderLinkPicker } from "./linkOverview.js";
+import { renderMovePanel } from "./movePanel.js";
 import { mergeSelection } from "./paging.js";
 import { findMissingIds, renderDisconnectConfirmation, renderSettingsPanel } from "./settingsPanel.js";
 
 /** A panel interaction from a server the bot is in. */
-export type PanelInteraction = ButtonInteraction<"cached"> | StringSelectMenuInteraction<"cached">;
+export type PanelInteraction =
+	| ButtonInteraction<"cached">
+	| StringSelectMenuInteraction<"cached">
+	| ChannelSelectMenuInteraction<"cached">;
 
 const FIRST_PAGES: PanelPages = { lists: 0, labels: 0 };
 
 /** Opens settings panels and applies what people do in them. Holds no state of its own. */
 export class PanelController {
 	readonly #links: LinkStore;
+	readonly #health: HealthStore;
 	readonly #trello: TrelloDirectory;
 	readonly #publisher: ActivityPublisher;
 
-	constructor(links: LinkStore, trello: TrelloDirectory, publisher: ActivityPublisher) {
+	constructor(
+		links: LinkStore,
+		health: HealthStore,
+		trello: TrelloDirectory,
+		publisher: ActivityPublisher,
+	) {
 		this.#links = links;
+		this.#health = health;
 		this.#trello = trello;
 		this.#publisher = publisher;
 	}
@@ -64,7 +77,7 @@ export class PanelController {
 		const currentLink = this.#links.get(link.guildId, link.id) ?? link;
 		return renderSettingsPanel({
 			link: currentLink,
-			status: describeStatus(guild, currentLink),
+			status: describeStatus(guild, currentLink, this.#health.get(link.guildId, link.id)),
 			// Pausing and disconnecting must still work while Trello is down.
 			lists: lists.status === "fulfilled" ? lists.value : null,
 			labels: labels.status === "fulfilled" ? labels.value : null,
@@ -86,7 +99,12 @@ export class PanelController {
 		const { guild, customId } = interaction;
 		const pickerPage = parsePickerPageId(customId);
 		if (pickerPage !== null) {
-			return renderLinkPicker(guild, this.#links.listByGuild(guild.id), pickerPage);
+			return renderLinkPicker(
+				guild,
+				this.#links.listByGuild(guild.id),
+				this.#health.listByGuild(guild.id),
+				pickerPage,
+			);
 		}
 		if (customId === LINK_PICKER_ID && interaction.isStringSelectMenu()) {
 			const link = this.#links.get(guild.id, Number(interaction.values[0]));
@@ -120,6 +138,10 @@ export class PanelController {
 				return this.#save(guild, link, { paused: false }, pages);
 			case "test":
 				return this.openPanel(guild, link, await this.#sendTest(interaction, link), pages);
+			case "move":
+				return renderMovePanel(link, pages);
+			case "move-to":
+				return this.#move(interaction, link, pages);
 			case "disconnect":
 				return renderDisconnectConfirmation(link, pages);
 			case "disconnect-confirm":
@@ -139,6 +161,41 @@ export class PanelController {
 	): Promise<ContainerBuilder> {
 		const updatedLink = this.#links.update(guild.id, link.id, changes);
 		return updatedLink ? this.openPanel(guild, updatedLink, null, pages) : renderLinkGone();
+	}
+
+	async #move(
+		interaction: PanelInteraction,
+		link: BoardLink,
+		pages: PanelPages,
+	): Promise<ContainerBuilder> {
+		const { guild } = interaction;
+		const channelId = interaction.isChannelSelectMenu() ? interaction.values[0] : undefined;
+		if (channelId === undefined) {
+			return renderMovePanel(link, pages);
+		}
+		if (channelId === link.channelId) {
+			return this.openPanel(guild, link, `ℹ️ This board already posts to <#${channelId}>.`, pages);
+		}
+		requireLogChannel(guild, channelId);
+		const move = this.#links.move(guild.id, link.id, channelId);
+		switch (move.result) {
+			case "moved":
+				return this.openPanel(
+					guild,
+					move.link,
+					`✅ Moved. Changes will now be logged in <#${channelId}>.`,
+					pages,
+				);
+			case "conflict":
+				return this.openPanel(
+					guild,
+					link,
+					`❌ Not moved. Another connection already logs this board in <#${channelId}>.`,
+					pages,
+				);
+			case "missing":
+				return renderLinkGone();
+		}
 	}
 
 	async #withoutMissing(link: BoardLink): Promise<Partial<LinkFilters>> {

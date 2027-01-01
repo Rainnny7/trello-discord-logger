@@ -3,6 +3,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { ChannelType, type Guild, PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import type { BoardLink } from "../../src/storage/types.js";
 import { type BoardEvent, EVENT_CATEGORIES } from "../../src/trello/types.js";
 
@@ -40,6 +41,30 @@ export function createLink(overrides: Partial<BoardLink> = {}): BoardLink {
 		labelIds: [],
 		...overrides,
 	};
+}
+
+/** Builds a server whose channels each have a type and the bot's permissions there. */
+export function createGuild(
+	id: string,
+	channels: Record<string, { type?: ChannelType; permissions?: bigint[] }>,
+): Guild {
+	const cache = new Map(
+		Object.entries(channels).map(([channelId, { type, permissions }]) => {
+			const granted = permissions ?? [
+				PermissionFlagsBits.ViewChannel,
+				PermissionFlagsBits.SendMessages,
+			];
+			const channel = {
+				id: channelId,
+				name: channelId,
+				type: type ?? ChannelType.GuildText,
+				client: { user: {} },
+				permissionsFor: () => new PermissionsBitField(granted),
+			};
+			return [channelId, channel];
+		}),
+	);
+	return { id, channels: { cache } } as unknown as Guild;
 }
 
 /** Collects the text and counts the components of a built message. */

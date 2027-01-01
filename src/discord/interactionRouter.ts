@@ -7,15 +7,18 @@ import { type Interaction, PermissionFlagsBits, type RepliableInteraction } from
 import { type TrelloCommand, trelloCommandDefinition } from "./command/trelloCommand.js";
 import type { PanelController } from "./panel/panelController.js";
 import { createNotice, toEphemeralMessage, toMessage, UserFacingError } from "./shared/messages.js";
+import type { ServerAllowlist } from "./shared/serverAllowlist.js";
 
 /** Routes Discord interactions. */
 export class InteractionRouter {
 	readonly #command: TrelloCommand;
 	readonly #panels: PanelController;
+	readonly #allowlist: ServerAllowlist;
 
-	constructor(command: TrelloCommand, panels: PanelController) {
+	constructor(command: TrelloCommand, panels: PanelController, allowlist: ServerAllowlist) {
 		this.#command = command;
 		this.#panels = panels;
+		this.#allowlist = allowlist;
 	}
 
 	/** Handles any interaction. Never throws. */
@@ -35,6 +38,9 @@ export class InteractionRouter {
 		if (!interaction.inCachedGuild()) {
 			throw new UserFacingError("Add me to this server with the full invite link first.");
 		}
+		if (!this.#allowlist.allows(interaction.guildId)) {
+			throw new UserFacingError("The person hosting me hasn't allowed me to work in this server.");
+		}
 		if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) {
 			throw new UserFacingError("You need the **Manage Server** permission to do that.");
 		}
@@ -45,7 +51,11 @@ export class InteractionRouter {
 			interaction.commandName === trelloCommandDefinition.name
 		) {
 			await this.#command.execute(interaction);
-		} else if (interaction.isButton() || interaction.isStringSelectMenu()) {
+		} else if (
+			interaction.isButton() ||
+			interaction.isStringSelectMenu() ||
+			interaction.isChannelSelectMenu()
+		) {
 			await this.#panels.handle(interaction);
 		}
 	}

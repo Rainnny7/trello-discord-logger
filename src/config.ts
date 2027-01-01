@@ -23,12 +23,23 @@ const seconds = (name: string, minimum: number, maximum: number, fallback: numbe
 			.default(fallback),
 	);
 
+/** Anything malformed is an error, because reading it as "no limit" would let every server in. */
+const serverIds = (name: string) =>
+	z
+		.string()
+		.default("")
+		.transform((value) => (value.trim() === "" ? [] : value.split(",").map((id) => id.trim())))
+		.refine((ids) => ids.every((id) => /^\d{17,20}$/.test(id)), {
+			error: `${name} must be Discord server IDs separated by commas`,
+		});
+
 const environmentSchema = z.object({
 	DISCORD_TOKEN: required("DISCORD_TOKEN"),
 	TRELLO_API_KEY: required("TRELLO_API_KEY"),
 	TRELLO_TOKEN: required("TRELLO_TOKEN"),
 	POLL_INTERVAL_SECONDS: seconds("POLL_INTERVAL_SECONDS", 5, 3600, 15),
 	GROUP_WINDOW_SECONDS: seconds("GROUP_WINDOW_SECONDS", 0, 300, 10),
+	ALLOWED_GUILD_IDS: serverIds("ALLOWED_GUILD_IDS"),
 	DATABASE_PATH: z.string().min(1).default("data/bot.db"),
 });
 

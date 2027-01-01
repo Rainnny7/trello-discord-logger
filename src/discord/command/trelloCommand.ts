@@ -7,7 +7,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
 	ApplicationIntegrationType,
 	type AutocompleteInteraction,
-	ChannelType,
 	type ChatInputCommandInteraction,
 	type ContainerBuilder,
 	InteractionContextType,
@@ -15,11 +14,11 @@ import {
 	PermissionFlagsBits,
 	SlashCommandBuilder,
 } from "discord.js";
-import type { LinkStore } from "../../storage/types.js";
+import type { HealthStore, LinkStore } from "../../storage/types.js";
 import type { TrelloDirectory, TrelloReference } from "../../trello/types.js";
 import { renderLinkOverview, renderLinkPicker } from "../panel/linkOverview.js";
 import type { PanelController } from "../panel/panelController.js";
-import { getMissingPermissions } from "../shared/channelAccess.js";
+import { LOG_CHANNEL_TYPES, requireLogChannel } from "../shared/channelAccess.js";
 import { formatName, truncate } from "../shared/markdown.js";
 import { toMessage, UserFacingError } from "../shared/messages.js";
 
@@ -48,7 +47,7 @@ export const trelloCommandDefinition = new SlashCommandBuilder()
 				option
 					.setName("channel")
 					.setDescription("Where to post changes, defaults to this channel")
-					.addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
+					.addChannelTypes(...LOG_CHANNEL_TYPES),
 			),
 	)
 	.addSubcommand((subcommand) =>
@@ -59,11 +58,13 @@ export const trelloCommandDefinition = new SlashCommandBuilder()
 /** Runs the /trello subcommands and the board autocomplete. */
 export class TrelloCommand {
 	readonly #links: LinkStore;
+	readonly #health: HealthStore;
 	readonly #trello: TrelloDirectory;
 	readonly #panels: PanelController;
 
-	constructor(links: LinkStore, trello: TrelloDirectory, panels: PanelController) {
+	constructor(links: LinkStore, health: HealthStore, trello: TrelloDirectory, panels: PanelController) {
 		this.#links = links;
+		this.#health = health;
 		this.#trello = trello;
 		this.#panels = panels;
 	}
@@ -94,6 +95,7 @@ export class TrelloCommand {
 
 	async #run(interaction: ChatInputCommandInteraction<"cached">): Promise<ContainerBuilder> {
 		const links = this.#links.listByGuild(interaction.guildId);
+		const health = this.#health.listByGuild(interaction.guildId);
 		switch (interaction.options.getSubcommand()) {
 			case "connect":
 				return this.#connect(interaction);
@@ -101,10 +103,10 @@ export class TrelloCommand {
 				const [onlyLink] = links;
 				return onlyLink && links.length === 1
 					? this.#panels.openPanel(interaction.guild, onlyLink)
-					: renderLinkPicker(interaction.guild, links, 0);
+					: renderLinkPicker(interaction.guild, links, health, 0);
 			}
 			case "list":
-				return renderLinkOverview(interaction.guild, links);
+				return renderLinkOverview(interaction.guild, links, health);
 			default:
 				throw new UserFacingError("I don't know that command. Try again in a few minutes.");
 		}
@@ -113,21 +115,7 @@ export class TrelloCommand {
 	async #connect(interaction: ChatInputCommandInteraction<"cached">): Promise<ContainerBuilder> {
 		const { guild, guildId } = interaction;
 		const channelId = interaction.options.getChannel("channel")?.id ?? interaction.channelId;
-		const channel = guild.channels.cache.get(channelId);
-		if (!channel) {
-			throw new UserFacingError(
-				`I can't see <#${channelId}>. Give me **View Channel** and **Send Messages** there, or choose a text or announcement channel.`,
-			);
-		}
-		if (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement) {
-			throw new UserFacingError("Choose a text or announcement channel with the **channel** option.");
-		}
-		const missingPermissions = getMissingPermissions(channel);
-		if (missingPermissions.length > 0) {
-			throw new UserFacingError(
-				`I can't post in <#${channelId}>. Give me **${missingPermissions.join("** and **")}** there, then try again.`,
-			);
-		}
+		requireLogChannel(guild, channelId);
 
 		const board = await this.#findBoard(interaction.options.getString("board", true));
 		const link = this.#links.create({ guildId, channelId, boardId: board.id, boardName: board.name });

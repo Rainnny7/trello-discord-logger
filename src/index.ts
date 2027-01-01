@@ -7,9 +7,13 @@ import { loadConfig } from "./config.js";
 import { DiscordBot } from "./discord/discordBot.js";
 import { CardMessageRepository } from "./storage/cardMessageRepository.js";
 import { openDatabase } from "./storage/database.js";
+import { HealthRepository } from "./storage/healthRepository.js";
 import { LinkRepository } from "./storage/linkRepository.js";
 import { SyncService } from "./sync/syncService.js";
 import { TrelloClient, TrelloError } from "./trello/trelloClient.js";
+
+/** Kept under the 30 seconds that docker-compose.yml allows before it kills the bot. */
+const SHUTDOWN_TIMEOUT_MS = 25_000;
 
 async function main(): Promise<void> {
 	const config = loadConfig(process.env);
@@ -30,8 +34,12 @@ async function main(): Promise<void> {
 	const bot = new DiscordBot({
 		token: config.DISCORD_TOKEN,
 		links,
+		health: new HealthRepository(database),
 		cardMessages: new CardMessageRepository(database),
 		trello,
+		allowedGuildIds: config.ALLOWED_GUILD_IDS,
+		// Failing makes Docker start the bot again.
+		onDisconnected: () => void shutdown(1),
 	});
 	const sync = new SyncService({
 		database,
@@ -42,26 +50,28 @@ async function main(): Promise<void> {
 		groupWindowSeconds: config.GROUP_WINDOW_SECONDS,
 	});
 
-	await bot.start();
-	sync.start();
-
 	let stopping = false;
-	const shutdown = async (): Promise<void> => {
+	const shutdown = async (exitCode: number): Promise<void> => {
 		if (stopping) {
 			return;
 		}
 		stopping = true;
 		console.log("Shutting down");
+		// Nothing else ends the process if a request hangs after Discord disconnected.
+		setTimeout(() => process.exit(exitCode), SHUTDOWN_TIMEOUT_MS).unref();
 		// Sync stops first because it still needs Discord to finish its current posts.
 		const syncStopped = sync.stop();
 		trello.close();
 		await syncStopped;
 		await bot.stop();
 		database.close();
-		process.exit(0);
+		process.exit(exitCode);
 	};
-	process.on("SIGINT", shutdown);
-	process.on("SIGTERM", shutdown);
+
+	await bot.start();
+	sync.start();
+	process.on("SIGINT", () => shutdown(0));
+	process.on("SIGTERM", () => shutdown(0));
 }
 
 main().catch((error: unknown) => {

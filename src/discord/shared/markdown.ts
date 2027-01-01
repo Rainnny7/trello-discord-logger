@@ -9,16 +9,16 @@ const MAX_URL_LENGTH = 300;
 
 const URL_PATTERN = /(https?:\/\/[^\s<>()[\]\\|]+)/;
 
-/** Shortens text to a number of characters without splitting an emoji in half. */
+/** Returns the start of a text without cutting a character that takes two UTF-16 units in half. */
+function cut(text: string, length: number): string {
+	return /[\uD800-\uDBFF]/.test(text.charAt(length - 1))
+		? text.slice(0, length - 1)
+		: text.slice(0, length);
+}
+
+/** Shortens text to a number of UTF-16 units, which is how discord.js measures it. Most emoji take two or more. */
 export function truncate(text: string, maxLength: number): string {
-	const characters = Array.from(text);
-	if (characters.length <= maxLength) {
-		return text;
-	}
-	return `${characters
-		.slice(0, maxLength - 1)
-		.join("")
-		.trimEnd()}…`;
+	return text.length <= maxLength ? text : `${cut(text, maxLength - 1).trimEnd()}…`;
 }
 
 /** Escapes inline markdown, mentions, timestamps and automatic links. */
@@ -82,11 +82,10 @@ export function formatQuote(text: string, maxLength: number, maxLines: number): 
 /** Shortens text that is already markdown, without leaving a dangling escape or open bold marker. */
 export function truncateMarkdown(markdown: string, maxLength: number): string {
 	const singleLine = markdown.replace(/\s*\n\s*/g, " ").trim();
-	const characters = Array.from(singleLine);
-	if (characters.length <= maxLength) {
+	if (singleLine.length <= maxLength) {
 		return singleLine;
 	}
-	let shortened = characters.slice(0, maxLength - 3).join("");
+	let shortened = cut(singleLine, maxLength - 3);
 	const trailingBackslashes = shortened.match(/\\+$/)?.[0].length ?? 0;
 	if (trailingBackslashes % 2 === 1) {
 		shortened = shortened.slice(0, -1);

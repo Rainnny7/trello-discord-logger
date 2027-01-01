@@ -11,6 +11,7 @@ import type { BoardLink } from "../../storage/types.js";
 import type { DeliveryOutcome, DeliveryResult, EventPublisher } from "../../sync/types.js";
 import type { BoardEvent } from "../../trello/types.js";
 import { toMessage } from "../shared/messages.js";
+import type { ServerAllowlist } from "../shared/serverAllowlist.js";
 import { type RenderedActivity, renderActivity } from "./activityRenderer.js";
 
 /** How long after posting a card's message further changes are added to it. */
@@ -23,12 +24,14 @@ class RenderingError extends Error {}
 export class ActivityPublisher {
 	readonly #client: Client;
 	readonly #cardMessages: CardMessageRepository;
+	readonly #allowlist: ServerAllowlist;
 	/** Last failure logged per channel, so a broken channel is not logged again on every retry. */
 	readonly #loggedFailures = new Map<string, string>();
 
-	constructor(client: Client, cardMessages: CardMessageRepository) {
+	constructor(client: Client, cardMessages: CardMessageRepository, allowlist: ServerAllowlist) {
 		this.#client = client;
 		this.#cardMessages = cardMessages;
+		this.#allowlist = allowlist;
 	}
 
 	/** Posts a group, logs any failure and reports the outcome. Never throws. */
@@ -57,6 +60,10 @@ export class ActivityPublisher {
 
 	/** Posts a group and returns the outcome with its reason, for callers that show it to someone. */
 	async deliver(link: BoardLink, events: BoardEvent[]): Promise<DeliveryOutcome> {
+		// Kept for later rather than "gone", so a mistake in the setting never deletes a server's links.
+		if (!this.#allowlist.allows(link.guildId)) {
+			return { result: "retry", failure: "The server is not in ALLOWED_GUILD_IDS" };
+		}
 		// The guild cache is only complete once ready, so an earlier check would wrongly report "gone".
 		if (!this.#client.isReady()) {
 			return { result: "retry", failure: "Discord is not connected" };
