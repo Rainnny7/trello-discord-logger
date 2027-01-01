@@ -6,8 +6,8 @@
 
 /**
  * Every action type the mapper understands, sent as the `filter` parameter. Trello never returns comment
- * edits and deletions, board member removals, or label and check item changes from board actions, even when
- * they are named here; the last two are found by comparing card snapshots instead.
+ * edits and deletions, board member removals, or label and check item changes (other than ticking one) from
+ * board actions, even when they are named here; the last two are found by comparing snapshots instead.
  */
 export const REQUESTED_ACTION_TYPES = [
 	"createCard",
@@ -73,7 +73,7 @@ export interface TrelloAction {
 	memberCreator?: TrelloActionMember;
 	member?: TrelloActionMember;
 	data: {
-		board?: TrelloActionObject & { shortLink?: string };
+		board?: TrelloActionObject & { shortLink?: string; closed?: boolean };
 		card?: TrelloActionCard;
 		cardSource?: TrelloActionCard;
 		list?: TrelloActionObject & { closed?: boolean };

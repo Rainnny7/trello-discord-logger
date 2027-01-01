@@ -9,6 +9,8 @@ import type { BoardEvent } from "../trello/types.js";
 /** The last message a link posted about a card. */
 export interface CardMessage {
 	linkId: number;
+	/** The channel the message is in. */
+	channelId: string;
 	cardId: string;
 	messageId: string;
 	/** Changes the message is known to show. */
@@ -31,13 +33,14 @@ export class CardMessageRepository {
 	find(linkId: number, cardId: string, postedSince: number): CardMessage | null {
 		const row = this.#database
 			.prepare(
-				`SELECT * FROM card_messages
+				`SELECT card_messages.*, links.channel_id FROM card_messages JOIN links ON links.id = link_id
 				WHERE link_id = ? AND card_id = ? AND (posted_at >= ? OR pending_events <> '[]')`,
 			)
 			.get(linkId, cardId, postedSince);
 		return row
 			? {
 					linkId,
+					channelId: String(row.channel_id),
 					cardId,
 					messageId: String(row.message_id),
 					events: JSON.parse(String(row.events)),
@@ -47,12 +50,12 @@ export class CardMessageRepository {
 			: null;
 	}
 
-	/** Stores a message in place of the card's previous one, unless the link was removed in the meantime. */
+	/** Stores a message in place of the card's previous one, unless the link was removed or moved in the meantime. */
 	save(message: CardMessage): void {
 		this.#database
 			.prepare(
 				`INSERT INTO card_messages (link_id, card_id, message_id, events, pending_events, posted_at)
-				SELECT id, ?, ?, ?, ?, ? FROM links WHERE id = ?
+				SELECT id, ?, ?, ?, ?, ? FROM links WHERE id = ? AND channel_id = ?
 				ON CONFLICT (link_id, card_id) DO UPDATE SET message_id = excluded.message_id,
 				events = excluded.events, pending_events = excluded.pending_events, posted_at = excluded.posted_at`,
 			)
@@ -63,6 +66,7 @@ export class CardMessageRepository {
 				JSON.stringify(message.pendingEvents),
 				message.postedAt,
 				message.linkId,
+				message.channelId,
 			);
 	}
 

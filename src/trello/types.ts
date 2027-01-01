@@ -23,7 +23,7 @@ export type EventCategory = (typeof EVENT_CATEGORIES)[number];
 
 /** What happened, for changes that deserve their own icon rather than their category's. */
 export type ChangeKind =
-	"created" | "edited" | "archived" | "restored" | "deleted" | "completed" | "reopened";
+	"created" | "edited" | "archived" | "restored" | "deleted" | "completed" | "reopened" | "skipped";
 
 /** A named Trello object, such as a board, list or label. */
 export interface TrelloReference {
@@ -43,7 +43,7 @@ export interface TrelloCardReference extends TrelloReference {
 
 /** One Trello change, normalised from a raw action and ready to filter, queue and render. */
 export interface BoardEvent {
-	/** Trello action id, which increases over time. */
+	/** Unique per change. One Trello action can hold several, so this is not always an action id. */
 	id: string;
 	category: EventCategory;
 	/** Null when the category says enough. */

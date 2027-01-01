@@ -53,7 +53,9 @@ async function main(): Promise<void> {
 		stopping = true;
 		console.log("Shutting down");
 		// Sync stops first because it still needs Discord to finish its current posts.
-		await sync.stop();
+		const syncStopped = sync.stop();
+		trello.close();
+		await syncStopped;
 		await bot.stop();
 		database.close();
 		process.exit(0);

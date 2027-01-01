@@ -1,5 +1,5 @@
 /**
- * Makes user-written Trello text safe to put inside Discord markdown.
+ * Builds Discord markdown from Trello data, making user-written text safe.
  *
  * @author Braydon (Rainnny)
  */
@@ -16,4 +16,9 @@ export function escapeMarkdown(text: string): string {
 			: flattened;
 	// A zero-width space after "@" stops @everyone, @here and <@id> from pinging anyone.
 	return shortened.replace(/[\\*_~`|[\]()<>#]/g, "\\$&").replaceAll("@", "@\u200b");
+}
+
+/** Shows an ISO date in each reader's own time zone. */
+export function formatTimestamp(date: string): string {
+	return `<t:${Math.floor(Date.parse(date) / 1000)}:f>`;
 }

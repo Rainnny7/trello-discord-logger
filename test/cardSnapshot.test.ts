@@ -28,7 +28,7 @@ function createService(): SyncService {
 			posts.push(
 				...events.map((event) => [`${link.channelId}: ${event.summary}`, ...event.items].join(" | ")),
 			);
-			return "sent";
+			return { result: "sent", failure: null };
 		},
 		pollIntervalSeconds: 10,
 		groupWindowSeconds: 1,
@@ -136,5 +136,95 @@ describe("card snapshot comparison", () => {
 		links.create({ guildId: "guild", channelId: "channel2", boardId: "board1", boardName: "Roadmap" });
 		await wait(30);
 		expect(posts).toEqual(["channel1: Label **Bug** removed"]);
+	});
+
+	it("does not give a link made after a restart changes that may predate it", async () => {
+		await wait(12);
+		await service.stop();
+		trello.card.idLabels = [];
+		await wait(60);
+		links.create({ guildId: "guild", channelId: "channel2", boardId: "board1", boardName: "Roadmap" });
+		service = createService();
+		service.start();
+		await wait(20);
+		expect(posts).toEqual(["channel1: Label **Bug** removed"]);
+	});
+
+	it("reports labels created on and deleted from the board once, naming new ones straight away", async () => {
+		trello.labels.push({ id: "fresh", name: "Fresh", color: "green" });
+		trello.card.idLabels = ["bug", "fresh"];
+		await wait(20);
+		expect(posts).toEqual(["channel1: Label **Fresh** created", "channel1: Label **Fresh** added"]);
+		posts.length = 0;
+		trello.labels = trello.labels.filter((label) => label.id !== "bug");
+		trello.card.idLabels = ["fresh"];
+		await wait(20);
+		expect(posts).toEqual(["channel1: Label **Bug** deleted"]);
+	});
+
+	it("reports due dates and assignees of check items", async () => {
+		const setItem = (due: string | null, idMember: string | null) => {
+			trello.card.checklists = [
+				{ id: "list1", name: "Steps", checkItems: [{ id: "item1", name: "one", due, idMember }] },
+			];
+		};
+		// The first read has neither, which must not count as a change.
+		setItem(null, null);
+		await wait(15);
+		expect(posts).toEqual([]);
+		setItem("2027-01-05T00:00:00.000Z", "member1");
+		await wait(15);
+		setItem("2027-01-06T00:00:00.000Z", "member2");
+		await wait(15);
+		setItem(null, null);
+		await wait(15);
+		expect(posts).toEqual([
+			"channel1: Due date of **one** in **Steps** set to <t:1799107200:f>",
+			"channel1: Item **one** in **Steps** assigned to **Sam**",
+			"channel1: Due date of **one** in **Steps** changed to <t:1799193600:f>",
+			"channel1: Item **one** in **Steps** reassigned from **Sam** to **Alex**",
+			"channel1: Due date of **one** in **Steps** removed",
+			"channel1: Item **one** in **Steps** unassigned from **Alex**",
+		]);
+	});
+
+	it("skips changes that may be very old after a long outage", async () => {
+		await service.stop();
+		trello.card.idLabels = [];
+		await wait(48 * 3600);
+		service = createService();
+		service.start();
+		await wait(20);
+		expect(posts).toEqual(["channel1: 1 older change skipped"]);
+	});
+});
+
+describe("label filters for cards that are gone", () => {
+	beforeEach(async () => {
+		trello.hiddenCards = [{ id: "card2", idList: "done", idLabels: ["bug"] }];
+		links.update("guild", linkId, { categories: ["cards", "moves"], labelIds: ["bug"] });
+		await wait(20);
+	});
+
+	it("still reports deletions and moves to another board, by the labels last seen", async () => {
+		const reads = trello.cardReads;
+		trello.cardVisible = false;
+		trello.moveCardAway();
+		trello.hiddenCards = [];
+		trello.deleteCard("card2");
+		trello.deleteCard("unlabelled");
+		await wait(20);
+		expect(posts).toEqual(["channel1: moved the card to another board", "channel1: deleted the card"]);
+		expect(trello.cardReads).toBe(reads);
+	});
+
+	it("remembers the labels of a card archived long before it is deleted", async () => {
+		trello.cardVisible = false;
+		trello.hiddenCards.push(trello.card);
+		await wait(60);
+		trello.hiddenCards = [];
+		trello.deleteCard();
+		await wait(20);
+		expect(posts).toEqual(["channel1: deleted the card"]);
 	});
 });

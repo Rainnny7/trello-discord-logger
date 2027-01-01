@@ -95,6 +95,21 @@ describe("renderActivity", () => {
 		expect(getText(createEvent({ actor: null }))).toContain("\n➡️ Moved from");
 	});
 
+	it("shows skipped changes as one line", () => {
+		const notice = createEvent({
+			...surroundings,
+			category: "board",
+			kind: "skipped",
+			card: null,
+			list: null,
+			actor: null,
+			summary: "12 older changes skipped",
+		});
+		expect(getText(notice)).toBe(
+			"-# [Survival](https://trello.com/b/abc) · <t:1798761600:R>\n⏭️ 12 older changes skipped",
+		);
+	});
+
 	it("caps listed items", () => {
 		const text = getText(addedItems(...Array.from({ length: 13 }, (_, i) => `item ${i}`)));
 		expect(text).toContain("- item 9\n- and 3 more");

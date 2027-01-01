@@ -11,7 +11,13 @@ export function matchesFilters(filters: LinkFilters, event: BoardEvent): boolean
 	if (!filters.categories.includes(event.category)) {
 		return false;
 	}
-	if (filters.listIds.length > 0 && !event.listIds.some((id) => filters.listIds.includes(id))) {
+	// Changes to the board as a whole have no list that a filter could be about.
+	const isAboutList = event.card !== null || event.listIds.length > 0;
+	if (
+		isAboutList &&
+		filters.listIds.length > 0 &&
+		!event.listIds.some((id) => filters.listIds.includes(id))
+	) {
 		return false;
 	}
 	if (filters.labelIds.length === 0) {

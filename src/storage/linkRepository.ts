@@ -5,7 +5,8 @@
  */
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { EVENT_CATEGORIES } from "../trello/types.js";
-import type { BoardLink, LinkFilters, LinkStore } from "./types.js";
+import { runInTransaction } from "./database.js";
+import type { BoardLink, LinkFilters, LinkStore, MoveResult } from "./types.js";
 
 /** A link plus the local time from which it logs changes, which only syncing needs. */
 export interface ActiveBoardLink extends BoardLink {
@@ -107,9 +108,33 @@ export class LinkRepository implements LinkStore {
 			);
 		if (updated.paused) {
 			this.#database.prepare("DELETE FROM queued_events WHERE link_id = ?").run(id);
+			this.#database.prepare("DELETE FROM delivery_errors WHERE link_id = ?").run(id);
 			this.#database.prepare("DELETE FROM card_messages WHERE link_id = ?").run(id);
 		}
 		return this.get(guildId, id);
+	}
+
+	move(guildId: string, id: number, channelId: string): MoveResult {
+		const current = this.get(guildId, id);
+		if (!current) {
+			return { result: "missing" };
+		}
+		if (current.channelId === channelId) {
+			return { result: "moved", link: current };
+		}
+		const conflict = this.#database
+			.prepare("SELECT * FROM links WHERE channel_id = ? AND board_id = ?")
+			.get(channelId, current.boardId);
+		if (conflict) {
+			return { result: "conflict", link: toPublicLink(toLink(conflict)) };
+		}
+		runInTransaction(this.#database, () => {
+			this.#database.prepare("UPDATE links SET channel_id = ? WHERE id = ?").run(channelId, id);
+			// Both belong to the old channel: its messages cannot be edited from the new one.
+			this.#database.prepare("DELETE FROM card_messages WHERE link_id = ?").run(id);
+			this.#database.prepare("DELETE FROM delivery_errors WHERE link_id = ?").run(id);
+		});
+		return { result: "moved", link: { ...current, channelId } };
 	}
 
 	remove(guildId: string, id: number): boolean {

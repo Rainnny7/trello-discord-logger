@@ -3,9 +3,13 @@
  *
  * @author Braydon (Rainnny)
  */
+import type { DatabaseSync } from "node:sqlite";
+import type { HealthRepository } from "../storage/healthRepository.js";
 import type { LinkRepository } from "../storage/linkRepository.js";
 import type { QueuedRow, QueueRepository } from "../storage/queueRepository.js";
-import type { DeliveryResult, EventPublisher } from "./types.js";
+import type { BoardLink } from "../storage/types.js";
+import { trimBacklog } from "./backlog.js";
+import type { DeliveryOutcome, EventPublisher } from "./types.js";
 
 const MAXIMUM_GROUP_SIZE = 10;
 // A card that never goes quiet is still posted after this many windows.
@@ -14,10 +18,20 @@ const FIRST_RETRY_DELAY_MS = 5_000;
 const MAXIMUM_RETRY_DELAY_MS = 5 * 60_000;
 
 interface DelivererOptions {
+	database: DatabaseSync;
+	health: HealthRepository;
 	links: LinkRepository;
 	queue: QueueRepository;
 	publish: EventPublisher;
 	groupWindowMs: number;
+}
+
+/** What to try again and when. Only holds for the channel it was tried in. */
+interface RetryState {
+	channelId: string;
+	attempts: number;
+	retryAt: number;
+	rowIds: number[];
 }
 
 /** Delivers the queue. Links are independent, so one slow or failing channel never holds up another. */
@@ -25,7 +39,7 @@ export class Deliverer {
 	readonly #options: DelivererOptions;
 	readonly #busyLinks = new Set<number>();
 	// Held in memory only: after a restart it is worth trying straight away.
-	readonly #retries = new Map<number, { attempts: number; retryAt: number; rowIds: number[] }>();
+	readonly #retries = new Map<number, RetryState>();
 	#stopped = false;
 
 	constructor(options: DelivererOptions) {
@@ -43,22 +57,37 @@ export class Deliverer {
 
 	/** Starts posting for every link with a group ready and returns that work so shutdown can wait for it. */
 	startDueDeliveries(): Promise<void>[] {
-		const queued = Map.groupBy(this.#options.queue.listRows(), (row) => row.linkId);
+		const { links, queue, database } = this.#options;
+		const queued = Map.groupBy(queue.listRows(), (row) => row.linkId);
+		if (queued.size === 0) {
+			return [];
+		}
+		const activeLinks = new Map(links.listActive().map((link) => [link.id, link]));
 		const now = Date.now();
 		const started: Promise<void>[] = [];
-		for (const [linkId, rows] of queued) {
-			const retryAt = this.#retries.get(linkId)?.retryAt ?? 0;
-			if (!this.#busyLinks.has(linkId) && retryAt <= now && this.#nextGroup(linkId, rows)) {
+		for (const [linkId, queuedRows] of queued) {
+			const link = activeLinks.get(linkId);
+			if (!link || this.#busyLinks.has(linkId)) {
+				continue;
+			}
+			// Also while waiting to retry, as that is when a backlog builds up.
+			const rows = trimBacklog(database, queue, link, queuedRows);
+			if ((this.#getRetry(link)?.retryAt ?? 0) <= now && this.#nextGroup(link, rows)) {
 				started.push(this.#deliverLink(linkId));
 			}
 		}
 		return started;
 	}
 
+	#getRetry(link: BoardLink): RetryState | null {
+		const retry = this.#retries.get(link.id);
+		return retry?.channelId === link.channelId ? retry : null;
+	}
+
 	// Only the group holding the oldest event may go, which keeps a link's posts in order.
-	#nextGroup(linkId: number, rows: QueuedRow[]): number[] | null {
+	#nextGroup(link: BoardLink, rows: QueuedRow[]): number[] | null {
 		// A retry must hold exactly what was tried before, or Discord cannot recognise it as a repeat.
-		const attemptedIds = this.#retries.get(linkId)?.rowIds ?? [];
+		const attemptedIds = this.#getRetry(link)?.rowIds ?? [];
 		const attempted = rows.filter((row) => attemptedIds.includes(row.id));
 		if (attempted.length > 0) {
 			return attempted.map((row) => row.id);
@@ -77,37 +106,37 @@ export class Deliverer {
 	}
 
 	async #deliverLink(linkId: number): Promise<void> {
-		const { links, queue } = this.#options;
+		const { links, queue, database, health } = this.#options;
+		const findLink = () => links.listActive().find((candidate) => candidate.id === linkId);
 		this.#busyLinks.add(linkId);
 		try {
 			while (!this.#stopped) {
 				// Looked up each round, because the link may be paused or removed while a post is in flight.
-				const link = links.listActive().find((candidate) => candidate.id === linkId);
+				const link = findLink();
 				const rowIds =
-					link &&
-					this.#nextGroup(
-						linkId,
-						queue.listRows().filter((row) => row.linkId === linkId),
-					);
+					link && this.#nextGroup(link, trimBacklog(database, queue, link, queue.listRows(linkId)));
 				if (!link || !rowIds) {
 					return;
 				}
 				const { startsAt: _startsAt, ...publicLink } = link;
-				const result = await this.#publish(publicLink, queue.getEvents(rowIds));
+				const { result, failure } = await this.#publish(publicLink, queue.getEvents(rowIds));
 				if (result === "sent") {
 					queue.delete(rowIds);
+				}
+				// The link may have been paused, removed or moved, which makes any problem out of date.
+				if (findLink()?.channelId !== link.channelId) {
+					continue;
+				}
+				if (result === "sent") {
 					this.#retries.delete(linkId);
+					health.clearDeliveryProblem(linkId);
 				} else if (result === "gone") {
 					console.warn(`[sync] Channel ${link.channelId} is gone, removing link ${linkId}`);
 					links.remove(link.guildId, linkId);
 					this.#retries.delete(linkId);
 				} else {
-					const attempts = (this.#retries.get(linkId)?.attempts ?? 0) + 1;
-					const delayMs = Math.min(
-						FIRST_RETRY_DELAY_MS * 2 ** (attempts - 1),
-						MAXIMUM_RETRY_DELAY_MS,
-					);
-					this.#retries.set(linkId, { attempts, retryAt: Date.now() + delayMs, rowIds });
+					this.#scheduleRetry(link, rowIds);
+					health.recordDeliveryProblem(linkId, failure ?? "Posting failed", Date.now());
 					return;
 				}
 			}
@@ -118,12 +147,23 @@ export class Deliverer {
 		}
 	}
 
-	async #publish(...[link, events]: Parameters<EventPublisher>): Promise<DeliveryResult> {
+	#scheduleRetry(link: BoardLink, rowIds: number[]): void {
+		const attempts = (this.#getRetry(link)?.attempts ?? 0) + 1;
+		const delayMs = Math.min(FIRST_RETRY_DELAY_MS * 2 ** (attempts - 1), MAXIMUM_RETRY_DELAY_MS);
+		this.#retries.set(link.id, {
+			channelId: link.channelId,
+			attempts,
+			retryAt: Date.now() + delayMs,
+			rowIds,
+		});
+	}
+
+	async #publish(...[link, events]: Parameters<EventPublisher>): Promise<DeliveryOutcome> {
 		try {
 			return await this.#options.publish(link, events);
 		} catch (error) {
 			console.error(`[sync] Publishing to channel ${link.channelId} threw:`, error);
-			return "retry";
+			return { result: "retry", failure: "Something went wrong in the bot while posting" };
 		}
 	}
 }

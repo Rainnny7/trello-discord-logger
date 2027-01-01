@@ -6,6 +6,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { BoardEvent } from "../trello/types.js";
 
+/** Group of the notice that stands in for skipped changes, which is never grouped with real ones. */
+export const SKIPPED_GROUP_KEY = "skipped";
+
 /** The parts of a queued event needed to decide what to post next. */
 export interface QueuedRow {
 	id: number;
@@ -54,17 +57,60 @@ export class QueueRepository {
 			.run(linkId, event.id, groupKey, JSON.stringify(event), queuedAt);
 	}
 
-	/** Every queued row, oldest first, without the event bodies. */
-	listRows(): QueuedRow[] {
-		return this.#database
-			.prepare("SELECT id, link_id, group_key, queued_at FROM queued_events ORDER BY id")
-			.all()
-			.map((row) => ({
-				id: Number(row.id),
-				linkId: Number(row.link_id),
-				groupKey: String(row.group_key),
-				queuedAt: Number(row.queued_at),
-			}));
+	/**
+	 * Queues a notice about skipped changes, taking the place of the link's previous one. The number is null
+	 * if it is not known. The notice keeps the time of the previous one, so that it is not put off forever. Give it the row id of a deleted event to keep that event's place in the queue.
+	 */
+	enqueueSkipped(
+		linkId: number,
+		event: BoardEvent,
+		skippedCount: number | null,
+		queuedAt: number,
+		rowId: number | null,
+	): void {
+		const previous = this.#database
+			.prepare("DELETE FROM queued_events WHERE link_id = ? AND group_key = ? RETURNING queued_at")
+			.get(linkId, SKIPPED_GROUP_KEY);
+		this.#database
+			.prepare(
+				`INSERT INTO queued_events (id, link_id, action_id, group_key, event, queued_at, skipped_count)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				rowId,
+				linkId,
+				event.id,
+				SKIPPED_GROUP_KEY,
+				JSON.stringify(event),
+				Number(previous?.queued_at ?? queuedAt),
+				skippedCount,
+			);
+	}
+
+	/** How many changes the link's queued notice stands for: 0 without one, null if that is not known. */
+	getSkippedCount(linkId: number): number | null {
+		const row = this.#database
+			.prepare("SELECT skipped_count FROM queued_events WHERE link_id = ? AND group_key = ?")
+			.get(linkId, SKIPPED_GROUP_KEY);
+		if (!row) {
+			return 0;
+		}
+		return row.skipped_count === null ? null : Number(row.skipped_count);
+	}
+
+	/** Queued rows of one link, or of every link, oldest first and without the event bodies. */
+	listRows(linkId: number | null = null): QueuedRow[] {
+		const columns = "SELECT id, link_id, group_key, queued_at FROM queued_events";
+		const rows =
+			linkId === null
+				? this.#database.prepare(`${columns} ORDER BY id`).all()
+				: this.#database.prepare(`${columns} WHERE link_id = ? ORDER BY id`).all(linkId);
+		return rows.map((row) => ({
+			id: Number(row.id),
+			linkId: Number(row.link_id),
+			groupKey: String(row.group_key),
+			queuedAt: Number(row.queued_at),
+		}));
 	}
 
 	getEvents(rowIds: number[]): BoardEvent[] {

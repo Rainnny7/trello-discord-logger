@@ -8,19 +8,13 @@ import { createHash } from "node:crypto";
 import { type Client, DiscordAPIError, RESTJSONErrorCodes, type SendableChannels } from "discord.js";
 import type { CardMessage, CardMessageRepository } from "../../storage/cardMessageRepository.js";
 import type { BoardLink } from "../../storage/types.js";
-import type { DeliveryResult, EventPublisher } from "../../sync/types.js";
+import type { DeliveryOutcome, DeliveryResult, EventPublisher } from "../../sync/types.js";
 import type { BoardEvent } from "../../trello/types.js";
 import { toMessage } from "../shared/messages.js";
 import { type RenderedActivity, renderActivity } from "./activityRenderer.js";
 
 /** How long after posting a card's message further changes are added to it. */
 const EDIT_WINDOW_MS = 10 * 60_000;
-
-/** The queue decision for a delivery, and why it failed if it did. */
-export interface DeliveryOutcome {
-	result: DeliveryResult;
-	failure: string | null;
-}
 
 /** Rendering the same events again would fail the same way, so this is never worth retrying. */
 class RenderingError extends Error {}
@@ -37,27 +31,28 @@ export class ActivityPublisher {
 		this.#cardMessages = cardMessages;
 	}
 
-	/** Posts a group, logs any failure and reports what the queue should do. Never throws. */
+	/** Posts a group, logs any failure and reports the outcome. Never throws. */
 	publish: EventPublisher = async (link, events) => {
-		const { result, failure } = await this.deliver(link, events);
+		const outcome = await this.deliver(link, events);
+		const { result, failure } = outcome;
 		if (failure === null) {
 			this.#loggedFailures.delete(link.channelId);
-			return result;
+			return outcome;
 		}
 		if (result === "sent") {
 			console.error(`[discord] Dropped an event for channel ${link.channelId}: ${failure}`);
-			return result;
+			return outcome;
 		}
 		if (result === "gone") {
 			this.#loggedFailures.delete(link.channelId);
 			console.warn(`[discord] Channel ${link.channelId} is gone: ${failure}`);
-			return result;
+			return outcome;
 		}
 		if (this.#loggedFailures.get(link.channelId) !== failure) {
 			this.#loggedFailures.set(link.channelId, failure);
 			console.warn(`[discord] Could not post to channel ${link.channelId}, will retry: ${failure}`);
 		}
-		return result;
+		return outcome;
 	};
 
 	/** Posts a group and returns the outcome with its reason, for callers that show it to someone. */
@@ -170,6 +165,7 @@ export class ActivityPublisher {
 		if (cardId !== undefined) {
 			this.#cardMessages.save({
 				linkId: link.id,
+				channelId: link.channelId,
 				cardId,
 				messageId: id,
 				events,
@@ -184,7 +180,7 @@ function render(events: BoardEvent[]): RenderedActivity {
 	try {
 		return renderActivity(events);
 	} catch (error) {
-		throw new RenderingError(`Rendering failed: ${describeError(error)}`);
+		throw new RenderingError(`Rendering failed: ${error instanceof Error ? error.message : error}`);
 	}
 }
 
@@ -212,6 +208,20 @@ function isRefused(error: unknown): boolean {
 	return error instanceof DiscordAPIError && error.status >= 400 && error.status < 500;
 }
 
+/** Explains a failure in plain words where the cause is known. */
 function describeError(error: unknown): string {
+	if (error instanceof DiscordAPIError) {
+		if (error.code === RESTJSONErrorCodes.MissingAccess) {
+			return "The bot cannot see the channel";
+		}
+		if (error.code === RESTJSONErrorCodes.MissingPermissions) {
+			return "The bot is not allowed to post in the channel";
+		}
+		if (error.status >= 500) {
+			return `Discord is having problems (${error.status})`;
+		}
+	} else if (!(error instanceof RenderingError)) {
+		return `Discord could not be reached (${error instanceof Error ? error.message : error})`;
+	}
 	return error instanceof Error ? error.message : String(error);
 }

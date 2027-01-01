@@ -8,6 +8,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // Link ids are AUTOINCREMENT so a removed link's id is never handed to a new one while work still refers to it.
+// Tables are listed as they were first released. Later changes to one belong in MIGRATIONS.
 const SCHEMA = `
 	CREATE TABLE IF NOT EXISTS links (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +49,17 @@ const SCHEMA = `
 		posted_at INTEGER NOT NULL,
 		PRIMARY KEY (link_id, card_id)
 	);
+	CREATE TABLE IF NOT EXISTS board_health (
+		board_id TEXT PRIMARY KEY,
+		checked_at INTEGER,
+		error TEXT,
+		error_since INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS delivery_errors (
+		link_id INTEGER PRIMARY KEY REFERENCES links (id) ON DELETE CASCADE,
+		error TEXT NOT NULL,
+		since INTEGER NOT NULL
+	);
 `;
 
 // One-way data upgrades. The position of the last one run is kept in the file's user_version.
@@ -58,6 +70,26 @@ const MIGRATIONS = [
 		event = json_set(event, '$.kind', NULL, '$.list', NULL, '$.items', json('[]'));
 	UPDATE queued_events SET event = json_set(event, '$.actor', NULL)
 		WHERE json_extract(event, '$.actor.name') = 'Someone';`,
+	// Skipped changes are queued as a notice with their number. Snapshots gain their read time, board labels,
+	// labels of hidden cards, and check item due dates and assignees. What an old snapshot does not know is
+	// left out or null, so that the next comparison does not report it as a change.
+	`ALTER TABLE queued_events ADD COLUMN skipped_count INTEGER;
+	ALTER TABLE board_snapshots ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0;
+	UPDATE board_snapshots SET
+		read_at = CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER),
+		snapshot = json_object('labels', NULL, 'hiddenCardLabels', NULL, 'cards', json((
+			SELECT json_group_object(card.key, json_object(
+				'labelIds', json(card.value -> '$.labelIds'),
+				'checklists', json((
+					SELECT json_group_object(checklist.key, json((
+						SELECT json_group_object(item.key, json_object('name', item.value))
+						FROM json_each(checklist.value) AS item
+					)))
+					FROM json_each(card.value, '$.checklists') AS checklist
+				))
+			))
+			FROM json_each(board_snapshots.snapshot) AS card
+		)));`,
 ];
 
 /** Opens (or creates) the database file, or an in-memory one for ":memory:". */

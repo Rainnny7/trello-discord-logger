@@ -35,13 +35,13 @@ export const CATEGORY_STYLES: Record<EventCategory, CategoryStyle> = {
 	},
 	checklists: {
 		name: "Checklists",
-		description: "Checklists and their items",
+		description: "Checklists, their items, due dates and assignees",
 		emoji: "☑️",
 		accentColor: 0x6cc3e0,
 	},
 	labels: {
 		name: "Labels",
-		description: "Labels added to or removed from cards",
+		description: "Created, deleted, added to or removed from cards",
 		emoji: "🏷️",
 		accentColor: 0xe774bb,
 	},
@@ -71,7 +71,7 @@ export const CATEGORY_STYLES: Record<EventCategory, CategoryStyle> = {
 	},
 	board: {
 		name: "Board",
-		description: "Renamed, people added or roles changed",
+		description: "Closed, renamed, people added or roles changed",
 		emoji: "📌",
 		accentColor: 0xf87168,
 	},
@@ -86,6 +86,7 @@ export const CHANGE_EMOJIS: Record<ChangeKind, string> = {
 	deleted: "🗑️",
 	completed: "✅",
 	reopened: "🔲",
+	skipped: "⏭️",
 };
 
 /** Trello blue, used when a message covers several categories and for the bot's own panels. */

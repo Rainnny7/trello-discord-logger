@@ -10,9 +10,17 @@ import type { TrelloDirectory, TrelloLabel, TrelloReference } from "./types.js";
 const BASE_URL = "https://api.trello.com/1";
 const REQUEST_TIMEOUT_MS = 15_000;
 const PAGE_SIZE = 1000;
+/** Most labels Trello returns for a board. It offers no way to page through the rest. */
+export const MAXIMUM_LABELS = 1000;
 const MAXIMUM_ATTEMPTS = 4;
 const BOARDS_CACHE_MS = 60_000;
 const BOARD_CONTENTS_CACHE_MS = 15_000;
+
+const ACTION_PARAMETERS = {
+	filter: REQUESTED_ACTION_TYPES.join(","),
+	memberCreator_fields: "fullName,username",
+	member_fields: "fullName,username",
+};
 
 /** A failed Trello request. The status is 0 when no response arrived. Never contains credentials. */
 export class TrelloError extends Error {
@@ -32,11 +40,17 @@ export interface TrelloCardPlacement {
 	idLabels: string[];
 }
 
+/** A checklist item. The due date and assignee are only missing if Trello did not send them. */
+export interface TrelloCheckItem extends TrelloReference {
+	due?: string | null;
+	idMember?: string | null;
+}
+
 /** A visible card with what is needed to spot label and check item changes. */
 export interface TrelloCardSnapshot extends TrelloCardPlacement {
 	name: string;
 	shortLink: string;
-	checklists: { id: string; name: string; checkItems: { id: string; name: string }[] }[];
+	checklists: { id: string; name: string; checkItems: TrelloCheckItem[] }[];
 }
 
 /** Reads boards, actions and cards for one Trello account, respecting its rate limit. */
@@ -45,12 +59,18 @@ export class TrelloClient implements TrelloDirectory {
 	clockOffsetMs = 0;
 
 	readonly #authorization: string;
+	readonly #closing = new AbortController();
 	readonly #cache = new Map<string, { expiresAt: number; value: Promise<unknown> }>();
 	// Shared by every request, because the rate limit applies to the token as a whole.
 	#blockedUntil = 0;
 
 	constructor(apiKey: string, token: string) {
 		this.#authorization = `OAuth oauth_consumer_key="${apiKey}", oauth_token="${token}"`;
+	}
+
+	/** Ends running requests and rate limit waits with an error, so that shutdown does not wait for Trello. */
+	close(): void {
+		this.#closing.abort();
 	}
 
 	/** Confirms the key and token work and says whose they are. */
@@ -82,27 +102,51 @@ export class TrelloClient implements TrelloDirectory {
 	}
 
 	getLabels(boardId: string): Promise<TrelloLabel[]> {
-		return this.#cached(`labels:${boardId}`, BOARD_CONTENTS_CACHE_MS, async () => {
-			const labels = await this.#get<TrelloLabel[]>(`/boards/${encodeURIComponent(boardId)}/labels`, {
-				fields: "name,color",
-				limit: String(PAGE_SIZE),
-			});
-			return labels.map(({ id, name, color }) => ({ id, name, color }));
+		return this.#cached(`labels:${boardId}`, BOARD_CONTENTS_CACHE_MS, () =>
+			this.getCurrentLabels(boardId),
+		);
+	}
+
+	/** A board's labels without the cache, for comparing with cards that may use a label made just now. */
+	async getCurrentLabels(boardId: string): Promise<TrelloLabel[]> {
+		const labels = await this.#get<TrelloLabel[]>(`/boards/${encodeURIComponent(boardId)}/labels`, {
+			fields: "name,color",
+			limit: String(MAXIMUM_LABELS),
 		});
+		return labels.map(({ id, name, color }) => ({ id, name, color }));
+	}
+
+	/** Everyone on a board, by display name. */
+	async getMembers(boardId: string): Promise<TrelloReference[]> {
+		const members = await this.#get<{ id: string; fullName?: string; username: string }[]>(
+			`/boards/${encodeURIComponent(boardId)}/members`,
+			{ fields: "fullName,username" },
+		);
+		return members.map(({ id, fullName, username }) => ({ id, name: fullName || username }));
 	}
 
 	/** Every requested action on a board after an action id or ISO date, oldest first. */
 	async getActions(boardId: string, since: string): Promise<TrelloAction[]> {
 		const actions = await this.#getAllPages<TrelloAction>(
 			`/boards/${encodeURIComponent(boardId)}/actions`,
-			{
-				since,
-				filter: REQUESTED_ACTION_TYPES.join(","),
-				memberCreator_fields: "fullName,username",
-				member_fields: "fullName,username",
-			},
+			{ ...ACTION_PARAMETERS, since },
 		);
 		return actions.reverse();
+	}
+
+	/** One page of the requested actions between two points, and whether that was all of them. */
+	async getActionsBetween(
+		boardId: string,
+		since: string,
+		before: string,
+	): Promise<{ actions: TrelloAction[]; isComplete: boolean }> {
+		const actions = await this.#get<TrelloAction[]>(`/boards/${encodeURIComponent(boardId)}/actions`, {
+			...ACTION_PARAMETERS,
+			since,
+			before,
+			limit: String(PAGE_SIZE),
+		});
+		return { actions, isComplete: actions.length < PAGE_SIZE };
 	}
 
 	/** Current list and labels of every card on a board, archived ones included. */
@@ -165,13 +209,15 @@ export class TrelloClient implements TrelloDirectory {
 		for (let attempt = 1; ; attempt++) {
 			const waitMs = this.#blockedUntil - Date.now();
 			if (waitMs > 0) {
-				await delay(waitMs);
+				await delay(waitMs, undefined, { signal: this.#closing.signal }).catch(() => {
+					throw new TrelloError(0, `Trello request to ${path} was cancelled`);
+				});
 			}
 			let response: Response;
 			try {
 				response = await fetch(url, {
 					headers: { Authorization: this.#authorization, Accept: "application/json" },
-					signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+					signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), this.#closing.signal]),
 				});
 			} catch (error) {
 				// The original error is dropped on purpose: fetch can quote header values, including the token.

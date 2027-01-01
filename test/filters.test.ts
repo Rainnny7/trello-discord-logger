@@ -23,9 +23,17 @@ describe("matchesFilters", () => {
 		expect(matchesFilters(filters, boardEvent("1", { labelIds: ["bug"] }))).toBe(false);
 	});
 
-	it("lets card-less events pass a list filter but never a label filter", () => {
-		const event = boardEvent("1", { card: null, listIds: ["todo"], labelIds: ["bug"] });
-		expect(matchesFilters({ ...everything, listIds: ["todo"] }, event)).toBe(true);
-		expect(matchesFilters({ ...everything, labelIds: ["bug"] }, event)).toBe(false);
+	it("lets board-wide events pass a list filter but never a label filter", () => {
+		for (const category of ["board", "labels"] as const) {
+			const event = boardEvent("1", { category, card: null });
+			expect(matchesFilters({ ...everything, listIds: ["todo"] }, event)).toBe(true);
+			expect(matchesFilters({ ...everything, labelIds: ["bug"] }, event)).toBe(false);
+		}
+	});
+
+	it("applies list filters to events about a list", () => {
+		const event = boardEvent("1", { category: "lists", card: null, listIds: ["done"] });
+		expect(matchesFilters({ ...everything, listIds: ["done"] }, event)).toBe(true);
+		expect(matchesFilters({ ...everything, listIds: ["todo"] }, event)).toBe(false);
 	});
 });

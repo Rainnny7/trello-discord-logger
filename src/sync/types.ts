@@ -14,5 +14,11 @@ import type { BoardEvent } from "../trello/types.js";
  */
 export type DeliveryResult = "sent" | "retry" | "gone";
 
+/** The queue decision for a delivery, and why it failed in words for the server's admins if it did. */
+export interface DeliveryOutcome {
+	result: DeliveryResult;
+	failure: string | null;
+}
+
 /** Posts one group of events: same link and card (or none), oldest first, never empty. Must not throw. */
-export type EventPublisher = (link: BoardLink, events: BoardEvent[]) => Promise<DeliveryResult>;
+export type EventPublisher = (link: BoardLink, events: BoardEvent[]) => Promise<DeliveryOutcome>;

@@ -64,7 +64,7 @@ const getText = (mock: typeof send | typeof edit) => inspectComponents(mock.mock
 
 describe("publish", () => {
 	it("sends without allowing mentions", async () => {
-		expect(await publish()).toBe("sent");
+		expect((await publish()).result).toBe("sent");
 		expect(send).toHaveBeenCalledWith(expect.objectContaining({ allowedMentions: { parse: [] } }));
 	});
 
@@ -77,16 +77,28 @@ describe("publish", () => {
 		["a rejected payload", createApiError(50035, 400), "sent"],
 	])("maps %s", async (_description, error, expected) => {
 		send.mockRejectedValue(error);
-		expect(await publish()).toBe(expected);
+		expect((await publish()).result).toBe(expected);
+	});
+
+	it("explains failures in plain words", async () => {
+		expect((await publishChange("1")).failure).toBeNull();
+		send.mockRejectedValue(createApiError(50013, 403));
+		expect((await publishChange("2", { card: null })).failure).toBe(
+			"The bot is not allowed to post in the channel",
+		);
+		send.mockRejectedValue(new TypeError("fetch failed"));
+		expect((await publishChange("2", { card: null })).failure).toBe(
+			"Discord could not be reached (fetch failed)",
+		);
 	});
 
 	it("maps a deleted channel, a lost server and an outage", async () => {
 		fetchChannel.mockRejectedValue(createApiError(10003, 404));
-		expect(await publish()).toBe("gone");
+		expect((await publish()).result).toBe("gone");
 		guilds.set("guild1", { available: false });
-		expect(await publish()).toBe("retry");
+		expect((await publish()).result).toBe("retry");
 		guilds.delete("guild1");
-		expect(await publish()).toBe("gone");
+		expect((await publish()).result).toBe("gone");
 	});
 
 	it("logs a repeated failure once until the channel recovers", async () => {
@@ -112,7 +124,7 @@ describe("editing the recent message", () => {
 	const passMinutes = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
 
 	it("adds changes to the card's message, asking Discord for the newest one", async () => {
-		expect(await publishChange("2")).toBe("sent");
+		expect((await publishChange("2")).result).toBe("sent");
 		await publishChange("3");
 		expect(send).not.toHaveBeenCalled();
 		expect(edit).toHaveBeenCalledTimes(2);
@@ -149,7 +161,7 @@ describe("editing the recent message", () => {
 
 	it("posts only the new changes when the message was deleted", async () => {
 		edit.mockRejectedValue(createApiError(10008, 404));
-		expect(await publishChange("2")).toBe("sent");
+		expect((await publishChange("2")).result).toBe("sent");
 		expect(getText(send)).toContain("change 2");
 		expect(getText(send)).not.toContain("change 1");
 		edit.mockResolvedValue({});
@@ -159,18 +171,27 @@ describe("editing the recent message", () => {
 
 	it("repeats an unconfirmed edit instead of posting, even once it is late", async () => {
 		edit.mockRejectedValueOnce(new TypeError("fetch failed"));
-		expect(await publishChange("2")).toBe("retry");
+		expect((await publishChange("2")).result).toBe("retry");
 		passMinutes(30);
 		channel.lastMessageId = "someone else's";
-		expect(await publishChange("2")).toBe("sent");
+		expect((await publishChange("2")).result).toBe("sent");
 		expect(edit).toHaveBeenCalledTimes(2);
 		expect(send).not.toHaveBeenCalled();
 		await publishChange("3");
 		expect(getText(send)).not.toContain("change 2");
 	});
 
+	it("does not remember a message whose link was moved while it was being posted", async () => {
+		send.mockImplementationOnce(async () => {
+			new LinkRepository(database).move("guild1", link.id, "channel2");
+			return { id: "old channel's" };
+		});
+		await publishChange("2", { card: { id: "card2", name: "Other", url: null } });
+		expect(new CardMessageRepository(database).find(link.id, "card2", 0)).toBeNull();
+	});
+
 	it("skips changes the message already shows", async () => {
-		expect(await publishChange("1")).toBe("sent");
+		expect((await publishChange("1")).result).toBe("sent");
 		expect(edit).not.toHaveBeenCalled();
 		expect(send).not.toHaveBeenCalled();
 	});

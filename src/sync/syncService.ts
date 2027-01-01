@@ -4,6 +4,7 @@
  * @author Braydon (Rainnny)
  */
 import type { DatabaseSync } from "node:sqlite";
+import { HealthRepository } from "../storage/healthRepository.js";
 import type { LinkRepository } from "../storage/linkRepository.js";
 import { QueueRepository } from "../storage/queueRepository.js";
 import { SnapshotRepository } from "../storage/snapshotRepository.js";
@@ -30,15 +31,18 @@ export class SyncService {
 		groupWindowSeconds: number;
 	}) {
 		const queue = new QueueRepository(options.database);
+		const health = new HealthRepository(options.database);
 		this.#poller = new BoardPoller({
 			...options,
 			queue,
+			health,
 			snapshots: new SnapshotRepository(options.database),
 			pollIntervalMs: options.pollIntervalSeconds * 1000,
 		});
 		this.#deliverer = new Deliverer({
 			...options,
 			queue,
+			health,
 			groupWindowMs: options.groupWindowSeconds * 1000,
 		});
 	}
@@ -48,6 +52,7 @@ export class SyncService {
 		if (this.#timer) {
 			return;
 		}
+		this.#poller.start();
 		this.#deliverer.start();
 		this.#timer = setInterval(() => this.#tick(), TICK_MS);
 		this.#tick();
@@ -59,6 +64,7 @@ export class SyncService {
 			clearInterval(this.#timer);
 			this.#timer = null;
 		}
+		this.#poller.stop();
 		this.#deliverer.stop();
 		await Promise.all(this.#inFlight);
 	}

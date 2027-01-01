@@ -5,14 +5,17 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { runInTransaction } from "../storage/database.js";
+import type { HealthRepository } from "../storage/healthRepository.js";
 import type { ActiveBoardLink, LinkRepository } from "../storage/linkRepository.js";
 import type { QueueRepository } from "../storage/queueRepository.js";
 import type { SnapshotRepository } from "../storage/snapshotRepository.js";
 import { mapAction } from "../trello/actionMapper.js";
 import type { TrelloCardPlacement, TrelloClient } from "../trello/trelloClient.js";
 import type { BoardEvent } from "../trello/types.js";
+import { MAXIMUM_BACKLOG_AGE_MS, recordSkipped } from "./backlog.js";
 import { type CardChanges, CardSnapshotWatcher } from "./cardSnapshot.js";
 import { matchesFilters } from "./filters.js";
+import { describeReadProblem } from "./readProblem.js";
 
 // Low enough that a burst of polls stays well under Trello's 100 requests per 10 seconds.
 const MAXIMUM_CONCURRENT_POLLS = 4;
@@ -20,8 +23,47 @@ const MAXIMUM_FAILURE_DELAY_MS = 5 * 60_000;
 const ACCESS_FAILURE_DELAY_MS = 10 * 60_000;
 const FAILURE_REMINDER_MS = 60 * 60_000;
 
+// Deleted and departed cards can only be matched to a label filter by the labels they had before.
+function needsHiddenCardLabels(link: ActiveBoardLink): boolean {
+	return (
+		link.labelIds.length > 0 && (link.categories.includes("cards") || link.categories.includes("moves"))
+	);
+}
+
 function wantsSnapshot(link: ActiveBoardLink): boolean {
-	return link.categories.includes("labels") || link.categories.includes("checklists");
+	return (
+		link.categories.includes("labels") ||
+		link.categories.includes("checklists") ||
+		needsHiddenCardLabels(link)
+	);
+}
+
+/** When a cursor points to. The first 8 digits of a Trello id are its creation time. */
+function cursorTime(since: string): number {
+	return since.includes("T") ? Date.parse(since) : Number.parseInt(since.slice(0, 8), 16) * 1000;
+}
+
+/** Changes left out because they happened too long before the first check after an outage. */
+interface Gap {
+	/** ISO date from which changes are posted again. */
+	endsAt: string;
+	events: BoardEvent[];
+	/** False if there were more than could be looked at. */
+	isComplete: boolean;
+}
+
+function recordGap(
+	queue: QueueRepository,
+	link: ActiveBoardLink,
+	events: BoardEvent[],
+	isComplete: boolean,
+): void {
+	const count = events.filter((event) => link.categories.includes(event.category)).length;
+	if (count > 0 || !isComplete) {
+		// Where the cards were and which labels they had is no longer known, so filtered links get no number.
+		const isExact = isComplete && link.listIds.length === 0 && link.labelIds.length === 0;
+		recordSkipped(queue, link, isExact ? count : null);
+	}
 }
 
 interface BoardSchedule {
@@ -36,6 +78,7 @@ interface BoardPollerOptions {
 	database: DatabaseSync;
 	links: LinkRepository;
 	queue: QueueRepository;
+	health: HealthRepository;
 	snapshots: SnapshotRepository;
 	trello: TrelloClient;
 	pollIntervalMs: number;
@@ -48,16 +91,27 @@ export class BoardPoller {
 	readonly #watcher: CardSnapshotWatcher;
 	readonly #failingSnapshots = new Set<string>();
 	#activePolls = 0;
+	#stopped = false;
 
 	constructor(options: BoardPollerOptions) {
 		this.#options = options;
 		this.#watcher = new CardSnapshotWatcher(options.trello, options.snapshots);
 	}
 
+	start(): void {
+		this.#stopped = false;
+	}
+
+	/** Stops failures from being recorded, because shutting down cancels running Trello requests. */
+	stop(): void {
+		this.#stopped = true;
+	}
+
 	/** Starts the polls that are due and returns them so shutdown can wait for them. */
 	startDuePolls(): Promise<void>[] {
 		this.#options.queue.deleteUnusedCursors();
 		this.#options.snapshots.deleteUnused();
+		this.#options.health.deleteUnused();
 		const boardIds = new Set(this.#options.links.listActive().map((link) => link.boardId));
 		for (const [boardId, schedule] of this.#schedules) {
 			if (!boardIds.has(boardId) && !schedule.polling) {
@@ -90,7 +144,7 @@ export class BoardPoller {
 		schedule.polling = true;
 		this.#activePolls++;
 		try {
-			await this.#readBoard(boardId);
+			await this.#readBoard(boardId, startedAt);
 			if (schedule.failures > 0) {
 				console.log(`[sync] Board ${boardId} can be read again`);
 			}
@@ -98,7 +152,9 @@ export class BoardPoller {
 			schedule.lastStatus = null;
 			schedule.nextPollAt = startedAt + this.#options.pollIntervalMs;
 		} catch (error) {
-			this.#recordFailure(boardId, schedule, error);
+			if (!this.#stopped) {
+				this.#recordFailure(boardId, schedule, error);
+			}
 		} finally {
 			schedule.polling = false;
 			this.#activePolls--;
@@ -113,29 +169,29 @@ export class BoardPoller {
 			? ACCESS_FAILURE_DELAY_MS
 			: Math.min(this.#options.pollIntervalMs * 2 ** schedule.failures, MAXIMUM_FAILURE_DELAY_MS);
 		schedule.nextPollAt = now + Math.max(delayMs, this.#options.pollIntervalMs);
+		const problem = describeReadProblem(error);
 
 		if (
 			schedule.failures === 0 ||
 			status !== schedule.lastStatus ||
 			now - schedule.lastLoggedAt >= FAILURE_REMINDER_MS
 		) {
-			let explanation = error instanceof Error ? error.message : String(error);
-			if (status === 401) {
-				explanation =
-					"Trello rejected the token (401). It may be revoked, or lack access to this board.";
-			} else if (status === 404) {
-				explanation =
-					"The board was not found (404). It may be deleted or no longer shared with this account.";
-			}
-			console.error(`[sync] Cannot read board ${boardId}, will keep retrying: ${explanation}`);
+			const reason = error instanceof Error ? error.message : String(error);
+			console.error(`[sync] Cannot read board ${boardId}, will keep retrying: ${problem} [${reason}]`);
 			schedule.lastLoggedAt = now;
 		}
 		schedule.failures++;
 		schedule.lastStatus = status;
+		try {
+			this.#options.health.recordReadProblem(boardId, problem, now);
+		} catch (databaseError) {
+			// The board's failure may itself be a database problem, which must not stop the bot.
+			console.error(`[sync] Cannot store the problem with board ${boardId}:`, databaseError);
+		}
 	}
 
-	async #readBoard(boardId: string): Promise<void> {
-		const { database, links, queue, trello } = this.#options;
+	async #readBoard(boardId: string, startedAt: number): Promise<void> {
+		const { database, links, queue, health, trello } = this.#options;
 		const linksOnBoard = () => links.listActive().filter((link) => link.boardId === boardId);
 		const initialLinks = linksOnBoard();
 		if (initialLinks.length === 0) {
@@ -143,31 +199,31 @@ export class BoardPoller {
 		}
 		// Link start times use this machine's clock; action dates use Trello's.
 		const startTime = (link: ActiveBoardLink) => link.startsAt + trello.clockOffsetMs;
-		const since =
+		const cursor =
 			queue.getCursor(boardId) ?? new Date(Math.min(...initialLinks.map(startTime))).toISOString();
+		const gap = await this.#readGap(boardId, cursor, startedAt);
+		const since = gap?.endsAt ?? cursor;
 		const actions = await trello.getActions(boardId, since);
-		const events = actions.map(mapAction).filter((event) => event !== null);
+		const events = actions.flatMap(mapAction);
 
-		const changes = linksOnBoard().some(wantsSnapshot)
-			? await this.#readChanges(boardId, initialLinks[0]?.boardName ?? "")
-			: null;
+		const { changes, problem } = await this.#readChanges(boardId, linksOnBoard());
 
 		const needsPlacement =
 			events.some((event) => event.card !== null) &&
 			linksOnBoard().some((link) => link.listIds.length > 0 || link.labelIds.length > 0);
+		const departedCardIds = new Set(
+			actions
+				.filter(({ type }) => type === "deleteCard" || type === "moveCardFromBoard")
+				.map((action) => action.data.card?.id),
+		);
 		if (needsPlacement) {
-			await this.#addPlacements(boardId, events, changes?.cards ?? []);
+			await this.#addPlacements(boardId, events, changes?.cards ?? [], departedCardIds);
 		}
 
 		await this.#addLists(boardId, [...events, ...(changes?.events ?? [])], changes?.cards ?? []);
 
 		runInTransaction(database, () => {
 			const now = Date.now();
-			const enqueue = (link: ActiveBoardLink, event: BoardEvent) => {
-				if (matchesFilters(link, event)) {
-					queue.enqueue(link.id, event.card?.id ?? "", event, now);
-				}
-			};
 			const renamedTo = actions.findLast(
 				(action) => action.type === "updateBoard" && action.data.old?.name !== undefined,
 			)?.data.board?.name;
@@ -176,38 +232,82 @@ export class BoardPoller {
 			}
 			// Read again: links may have been paused, removed or added while Trello was answering.
 			for (const link of linksOnBoard()) {
-				for (const event of events) {
-					if (Date.parse(event.occurredAt) >= startTime(link)) {
-						enqueue(link, event);
-					}
+				const isSince = (event: BoardEvent) => Date.parse(event.occurredAt) >= startTime(link);
+				if (gap && startTime(link) < Date.parse(gap.endsAt)) {
+					recordGap(queue, link, gap.events.filter(isSince), gap.isComplete);
 				}
-				if (changes && link.startsAt <= changes.baselineAt) {
-					for (const event of changes.events) {
-						enqueue(link, event);
+				const wanted = events.filter((event) => isSince(event) && matchesFilters(link, event));
+				const wantedChanges =
+					changes && link.startsAt <= changes.baselineAt
+						? changes.events.filter((event) => matchesFilters(link, event))
+						: [];
+				// How old each of these is cannot be told, so after a long outage they are all skipped.
+				if (changes && changes.readAt - changes.baselineAt > MAXIMUM_BACKLOG_AGE_MS) {
+					if (wantedChanges.length > 0) {
+						recordSkipped(queue, link, wantedChanges.length);
 					}
+				} else {
+					wanted.push(...wantedChanges);
+				}
+				for (const event of wanted) {
+					queue.enqueue(link.id, event.card?.id ?? "", event, now);
 				}
 			}
 			queue.setCursor(boardId, actions.at(-1)?.id ?? since);
+			health.recordCheck(boardId, startedAt, problem);
 			// Checked again so a snapshot is not brought back after its last interested link has gone.
 			if (changes && linksOnBoard().some(wantsSnapshot)) {
+				for (const cardId of departedCardIds) {
+					if (cardId && changes.snapshot.hiddenCardLabels) {
+						delete changes.snapshot.hiddenCardLabels[cardId];
+					}
+				}
 				this.#watcher.save(boardId, changes);
 			}
 		});
 	}
 
+	/**
+	 * After a long time without a successful check, looks at the changes that are too old to post, so that
+	 * links are only told about skipped changes if there were any. Returns null if there is no such gap.
+	 */
+	async #readGap(boardId: string, cursor: string, startedAt: number): Promise<Gap | null> {
+		const { health, trello } = this.#options;
+		// A quiet board has an old cursor too, so the last check decides where there has been one.
+		const lastReadAt = health.getCheckedAt(boardId) ?? cursorTime(cursor);
+		if (startedAt - lastReadAt <= MAXIMUM_BACKLOG_AGE_MS) {
+			return null;
+		}
+		const endsAt = new Date(startedAt + trello.clockOffsetMs - MAXIMUM_BACKLOG_AGE_MS).toISOString();
+		const { actions, isComplete } = await trello.getActionsBetween(boardId, cursor, endsAt);
+		return { endsAt, events: actions.flatMap(mapAction), isComplete };
+	}
+
 	// A failure here must not hold back the actions; the stored snapshot stays, so nothing is missed.
-	async #readChanges(boardId: string, boardName: string): Promise<CardChanges | null> {
+	async #readChanges(
+		boardId: string,
+		links: ActiveBoardLink[],
+	): Promise<{ changes: CardChanges | null; problem: string | null }> {
+		if (!links.some(wantsSnapshot)) {
+			return { changes: null, problem: null };
+		}
 		try {
-			const changes = await this.#watcher.read(boardId, boardName);
+			const changes = await this.#watcher.read(boardId, links[0]?.boardName ?? "", {
+				boardLabels: links.some((link) => link.categories.includes("labels")),
+				hiddenCardLabels: links.some(needsHiddenCardLabels),
+			});
 			this.#failingSnapshots.delete(boardId);
-			return changes;
+			return { changes, problem: null };
 		} catch (error) {
-			if (!this.#failingSnapshots.has(boardId)) {
+			if (!this.#failingSnapshots.has(boardId) && !this.#stopped) {
 				const reason = error instanceof Error ? error.message : String(error);
 				console.error(`[sync] Cannot check labels and check items on board ${boardId}: ${reason}`);
 				this.#failingSnapshots.add(boardId);
 			}
-			return null;
+			return {
+				changes: null,
+				problem: `Labels and checklist items could not be checked: ${describeReadProblem(error)}`,
+			};
 		}
 	}
 
@@ -226,22 +326,28 @@ export class BoardPoller {
 	}
 
 	// Archived cards are not in the snapshot, so all cards are fetched only when one is needed. Deleted cards
-	// are missing from both, so their events keep only what the action itself said.
+	// and those moved to another board are in neither, so the labels they were last seen with are used.
 	async #addPlacements(
 		boardId: string,
 		events: BoardEvent[],
 		visible: TrelloCardPlacement[],
+		departedCardIds: Set<string | undefined>,
 	): Promise<void> {
 		let cards = new Map(visible.map((card) => [card.id, card]));
-		if (events.some((event) => event.card && !cards.has(event.card.id))) {
+		if (events.some(({ card }) => card && !cards.has(card.id) && !departedCardIds.has(card.id))) {
 			cards = new Map((await this.#options.trello.getCards(boardId)).map((card) => [card.id, card]));
 		}
+		const stored = departedCardIds.size > 0 ? this.#options.snapshots.get(boardId)?.snapshot : null;
 		for (const event of events) {
-			const card = event.card && cards.get(event.card.id);
-			if (card) {
-				event.listIds = [...new Set([...event.listIds, card.idList])];
-				event.labelIds = [...new Set([...event.labelIds, ...card.idLabels])];
+			if (!event.card) {
+				continue;
 			}
+			const { id } = event.card;
+			const card = cards.get(id);
+			const labelIds =
+				card?.idLabels ?? stored?.cards[id]?.labelIds ?? stored?.hiddenCardLabels?.[id] ?? [];
+			event.listIds = [...new Set([...event.listIds, ...(card ? [card.idList] : [])])];
+			event.labelIds = [...new Set([...event.labelIds, ...labelIds])];
 		}
 	}
 }

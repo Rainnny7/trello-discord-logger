@@ -13,6 +13,10 @@ import { CardMessageRepository } from "../src/storage/cardMessageRepository.js";
 import { openDatabase } from "../src/storage/database.js";
 import { LinkRepository } from "../src/storage/linkRepository.js";
 import { QueueRepository } from "../src/storage/queueRepository.js";
+import { SnapshotRepository } from "../src/storage/snapshotRepository.js";
+import { CardSnapshotWatcher } from "../src/sync/cardSnapshot.js";
+import type { TrelloClient } from "../src/trello/trelloClient.js";
+import { FakeTrello } from "./fakeTrello.js";
 import { boardEvent } from "./fixtures.js";
 
 let directory: string;
@@ -36,6 +40,14 @@ afterEach(() => {
 	rmSync(directory, { recursive: true });
 });
 
+/** Takes the columns added since the first version away again, as in a database that was never upgraded. */
+const downgrade = () =>
+	database.exec(
+		`ALTER TABLE queued_events DROP COLUMN skipped_count;
+		ALTER TABLE board_snapshots DROP COLUMN read_at;
+		PRAGMA user_version = 0;`,
+	);
+
 describe("openDatabase", () => {
 	it("upgrades events queued by the first version, once", () => {
 		const insert = database.prepare(
@@ -45,7 +57,7 @@ describe("openDatabase", () => {
 		const someone = { id: "unknown", name: "Someone", avatarUrl: null };
 		insert.run(linkId, "1", "member1:card1", JSON.stringify(oldEvent));
 		insert.run(linkId, "2", "unknown:", JSON.stringify({ ...oldEvent, card: null, actor: someone }));
-		database.exec("PRAGMA user_version = 0");
+		downgrade();
 		reopen();
 		const queue = new QueueRepository(database);
 		const rows = queue.listRows();
@@ -60,8 +72,60 @@ describe("openDatabase", () => {
 	});
 });
 
+describe("snapshot upgrade", () => {
+	it("keeps what was known, without reporting what was not as changes", async () => {
+		const trello = new FakeTrello();
+		trello.card.checklists = [
+			{
+				id: "list1",
+				name: "Steps",
+				checkItems: [
+					{ id: "item1", name: 'say "hi"', due: "2027-01-05T00:00:00.000Z", idMember: "member1" },
+				],
+			},
+		];
+		downgrade();
+		const insert = database.prepare("INSERT INTO board_snapshots (board_id, snapshot) VALUES (?, ?)");
+		const card = { labelIds: ["bug", "new"], checklists: { list1: { item1: 'say "hi"' }, empty: {} } };
+		insert.run("board1", JSON.stringify({ card1: card }));
+		insert.run("board2", "{}");
+		reopen();
+
+		const snapshots = new SnapshotRepository(database);
+		expect(snapshots.get("board2")?.snapshot.cards).toEqual({});
+		expect(snapshots.get("board1")?.snapshot).toEqual({
+			labels: null,
+			hiddenCardLabels: null,
+			cards: {
+				card1: {
+					labelIds: ["bug", "new"],
+					checklists: { list1: { item1: { name: 'say "hi"' } }, empty: {} },
+				},
+			},
+		});
+		const watcher = new CardSnapshotWatcher(trello as unknown as TrelloClient, snapshots);
+		const needs = { boardLabels: true, hiddenCardLabels: true };
+		const changes = await watcher.read("board1", "Roadmap", needs);
+		expect(changes.events.map((event) => event.summary)).toEqual(["Label **blue** removed"]);
+		expect(changes.baselineAt).toBeGreaterThan(Date.now() - 60_000);
+		watcher.save("board1", changes);
+		reopen();
+		const repeated = new CardSnapshotWatcher(
+			trello as unknown as TrelloClient,
+			new SnapshotRepository(database),
+		);
+		expect((await repeated.read("board1", "Roadmap", needs)).events).toEqual([]);
+	});
+});
+
 describe("CardMessageRepository", () => {
-	const message = { cardId: "card1", messageId: "m", events: [boardEvent("1")], pendingEvents: [] };
+	const message = {
+		channelId: "channel",
+		cardId: "card1",
+		messageId: "m",
+		events: [boardEvent("1")],
+		pendingEvents: [],
+	};
 
 	it("survives a restart and disappears with its link", () => {
 		new CardMessageRepository(database).save({ ...message, linkId, postedAt: 100 });
