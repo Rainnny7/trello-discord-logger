@@ -1,0 +1,31 @@
+/**
+ * Tests per-link event filtering.
+ *
+ * @author Braydon (Rainnny)
+ */
+import { describe, expect, it } from "vitest";
+import { matchesFilters } from "../src/sync/filters.js";
+import { EVENT_CATEGORIES } from "../src/trello/types.js";
+import { boardEvent } from "./fixtures.js";
+
+const everything = { categories: [...EVENT_CATEGORIES], listIds: [], labelIds: [] };
+
+describe("matchesFilters", () => {
+	it("filters by category", () => {
+		expect(matchesFilters(everything, boardEvent("1"))).toBe(true);
+		expect(matchesFilters({ ...everything, categories: ["moves"] }, boardEvent("1"))).toBe(false);
+	});
+
+	it("requires both list and label filters to intersect", () => {
+		const filters = { ...everything, listIds: ["todo"], labelIds: ["bug"] };
+		expect(matchesFilters(filters, boardEvent("1", { listIds: ["todo"], labelIds: ["bug"] }))).toBe(true);
+		expect(matchesFilters(filters, boardEvent("1", { listIds: ["todo"] }))).toBe(false);
+		expect(matchesFilters(filters, boardEvent("1", { labelIds: ["bug"] }))).toBe(false);
+	});
+
+	it("lets card-less events pass a list filter but never a label filter", () => {
+		const event = boardEvent("1", { card: null, listIds: ["todo"], labelIds: ["bug"] });
+		expect(matchesFilters({ ...everything, listIds: ["todo"] }, event)).toBe(true);
+		expect(matchesFilters({ ...everything, labelIds: ["bug"] }, event)).toBe(false);
+	});
+});

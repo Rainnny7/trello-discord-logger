@@ -1,0 +1,5 @@
+{
+	"files": { "includes": ["**", "!dist", "!data"] },
+	"formatter": { "indentStyle": "tab", "indentWidth": 4, "lineWidth": 110 },
+	"linter": { "rules": { "style": { "useBlockStatements": "error" } } }
+}
