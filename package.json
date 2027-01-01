@@ -2,6 +2,7 @@
 	"name": "trello-discord-logger",
 	"version": "1.0.0",
 	"description": "Self-hosted Discord bot that logs Trello board activity to Discord channels.",
+	"license": "MIT",
 	"private": true,
 	"type": "module",
 	"engines": {

@@ -28,6 +28,8 @@ The bot sees every board that this Trello account can see, and only reads from T
 ### 3. Start it
 
 ```sh
+git clone https://github.com/Rainnny7/trello-discord-logger.git
+cd trello-discord-logger
 cp .env.example .env
 # Fill in DISCORD_TOKEN, TRELLO_API_KEY and TRELLO_TOKEN in .env
 docker compose up -d --build
@@ -93,3 +95,7 @@ npm run dev
 ```
 
 Check changes with `npm test`, `npm run typecheck` and `npm run lint`.
+
+## Licence
+
+[MIT](LICENSE)
