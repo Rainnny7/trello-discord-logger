@@ -1,4 +1,5 @@
 # Checks every change, and publishes the Docker image that docker-compose.yml uses from master.
+# Each image is tagged with its commit SHA, so a bad release can be rolled back.
 name: Publish
 
 on:
@@ -22,6 +23,22 @@ jobs:
             - run: npm run lint
             - run: npm run typecheck
             - run: npm test
+            - run: npm run build
+
+    # Publishing builds the image itself, so only pull requests need this.
+    image:
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: docker/setup-qemu-action@v4
+            - uses: docker/setup-buildx-action@v4
+            - uses: docker/build-push-action@v7
+              with:
+                  context: .
+                  platforms: linux/amd64,linux/arm64
+                  push: false
+                  cache-from: type=gha
 
     publish:
         needs: check
@@ -30,8 +47,10 @@ jobs:
         permissions:
             contents: read
             packages: write
-        # Overlapping pushes must not let an older build overwrite a newer "latest".
-        concurrency: publish
+        # One publish at a time, and none are dropped, so every commit gets a tag to roll back to.
+        concurrency:
+            group: publish
+            queue: max
         steps:
             - uses: actions/checkout@v7
             - uses: docker/setup-qemu-action@v4
@@ -41,12 +60,24 @@ jobs:
                   registry: ghcr.io
                   username: ${{ github.actor }}
                   password: ${{ github.token }}
+            # Runs can finish out of order or be re-run, so only the newest commit on master may take "latest".
+            - id: tags
+              shell: bash
+              run: |
+                  image=ghcr.io/rainnny7/trello-discord-logger
+                  tip=$(git ls-remote origin refs/heads/master | cut -f1)
+                  {
+                      echo "list<<END"
+                      echo "$image:$GITHUB_SHA"
+                      if [ "$tip" = "$GITHUB_SHA" ]; then echo "$image:latest"; fi
+                      echo "END"
+                  } >> "$GITHUB_OUTPUT"
             - uses: docker/build-push-action@v7
               with:
                   context: .
                   platforms: linux/amd64,linux/arm64
                   push: true
-                  tags: ghcr.io/rainnny7/trello-discord-logger:latest
+                  tags: ${{ steps.tags.outputs.list }}
                   labels: org.opencontainers.image.source=https://github.com/Rainnny7/trello-discord-logger
                   cache-from: type=gha
                   cache-to: type=gha,mode=max

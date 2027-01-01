@@ -1,6 +1,6 @@
 services:
     bot:
-        image: ghcr.io/rainnny7/trello-discord-logger:latest
+        image: ghcr.io/rainnny7/trello-discord-logger:${IMAGE_TAG:-latest}
         env_file: .env
         environment:
             DATABASE_PATH: /app/data/bot.db

@@ -15,13 +15,17 @@ You need [Docker](https://docs.docker.com/get-docker/) with Compose.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and create an application.
 2. On the **Bot** page, press **Reset Token** and copy the token.
-3. Turn off **Public Bot** if only you should be able to add it. You may need to set the install link to **None** on the **Installation** page first.
+3. **Required:** set the install link to **None** on the **Installation** page, then turn off **Public Bot** on the **Bot** page. Otherwise anyone can add the bot to their own server and connect your boards.
 
 ### 2. Get your Trello key and token
 
 1. Open the [Trello Power-Up admin page](https://trello.com/power-ups/admin) and create a Power-Up. The iframe URL can stay empty.
 2. On its **API key** page, generate a key and copy it.
-3. Follow the **Token** link beside the key, approve access and copy the token.
+3. Open this link with your key in place of `YOUR_KEY`, approve access and copy the token. It is read-only and never expires:
+
+   ```
+   https://trello.com/1/authorize?expiration=never&scope=read&response_type=token&name=DiscordLogger&key=YOUR_KEY
+   ```
 
 The bot sees every board that this Trello account can see, and only reads from Trello.
 
@@ -44,7 +48,7 @@ Run `/trello connect` in Discord and pick a board and a channel. A settings pane
 
 ## Commands
 
-All commands need the **Manage Server** permission.
+All commands need the **Manage Server** permission. Granting `/trello` to another role in Discord's Integrations settings doesn't bypass this.
 
 | Command           | What it does                              |
 | ----------------- | ----------------------------------------- |
@@ -84,7 +88,27 @@ docker compose pull
 docker compose up -d
 ```
 
-Connections are kept in the `data` folder next to `docker-compose.yml`. Back up that folder to keep them safe.
+## Backups
+
+Connections are kept in the `data` folder next to `docker-compose.yml`. Stop the bot before copying it, as a copy of a running database can be incomplete or broken:
+
+```sh
+docker compose stop bot
+cp -r data ../trello-discord-logger-backup
+docker compose start bot
+```
+
+On Linux the container takes ownership of `data` for its own user (UID 1000), so you may need `sudo` to change or restore it.
+
+## Rolling back
+
+Each published image is also tagged with its full commit SHA. To run an earlier one, add this to `.env` and run `docker compose up -d`:
+
+```sh
+IMAGE_TAG=<commit SHA>
+```
+
+If the newer release changed how data is stored, restore a backup taken before updating. Remove the line and [update](#updating) to return to the latest release.
 
 ## Development
 
