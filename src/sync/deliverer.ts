@@ -31,6 +31,7 @@ interface RetryState {
 	channelId: string;
 	attempts: number;
 	retryAt: number;
+	groupKey: string;
 	rowIds: number[];
 }
 
@@ -85,12 +86,15 @@ export class Deliverer {
 	}
 
 	// Only the group holding the oldest event may go, which keeps a link's posts in order.
-	#nextGroup(link: BoardLink, rows: QueuedRow[]): number[] | null {
+	#nextGroup(link: BoardLink, rows: QueuedRow[]): QueuedRow[] | null {
 		// A retry must hold exactly what was tried before, or Discord cannot recognise it as a repeat.
-		const attemptedIds = this.#getRetry(link)?.rowIds ?? [];
-		const attempted = rows.filter((row) => attemptedIds.includes(row.id));
+		const retry = this.#getRetry(link);
+		// The group is compared too, because a skipped notice takes over the id of a row it replaces.
+		const attempted = rows.filter(
+			(row) => row.groupKey === retry?.groupKey && retry.rowIds.includes(row.id),
+		);
 		if (attempted.length > 0) {
-			return attempted.map((row) => row.id);
+			return attempted;
 		}
 		const oldest = rows[0];
 		if (!oldest) {
@@ -102,7 +106,7 @@ export class Deliverer {
 		const { groupWindowMs } = this.#options;
 		const quiet = now - newestQueuedAt >= groupWindowMs;
 		const overdue = now - oldest.queuedAt >= groupWindowMs * MAXIMUM_WAIT_WINDOWS;
-		return quiet || overdue ? group.slice(0, MAXIMUM_GROUP_SIZE).map((row) => row.id) : null;
+		return quiet || overdue ? group.slice(0, MAXIMUM_GROUP_SIZE) : null;
 	}
 
 	async #deliverLink(linkId: number): Promise<void> {
@@ -113,11 +117,12 @@ export class Deliverer {
 			while (!this.#stopped) {
 				// Looked up each round, because the link may be paused or removed while a post is in flight.
 				const link = findLink();
-				const rowIds =
+				const group =
 					link && this.#nextGroup(link, trimBacklog(database, queue, link, queue.listRows(linkId)));
-				if (!link || !rowIds) {
+				if (!link || !group) {
 					return;
 				}
+				const rowIds = group.map((row) => row.id);
 				const { startsAt: _startsAt, ...publicLink } = link;
 				const { result, failure } = await this.#publish(publicLink, queue.getEvents(rowIds));
 				if (result === "sent") {
@@ -135,7 +140,7 @@ export class Deliverer {
 					links.remove(link.guildId, linkId);
 					this.#retries.delete(linkId);
 				} else {
-					this.#scheduleRetry(link, rowIds);
+					this.#scheduleRetry(link, group);
 					health.recordDeliveryProblem(linkId, failure ?? "Posting failed", Date.now());
 					return;
 				}
@@ -147,14 +152,15 @@ export class Deliverer {
 		}
 	}
 
-	#scheduleRetry(link: BoardLink, rowIds: number[]): void {
+	#scheduleRetry(link: BoardLink, group: QueuedRow[]): void {
 		const attempts = (this.#getRetry(link)?.attempts ?? 0) + 1;
 		const delayMs = Math.min(FIRST_RETRY_DELAY_MS * 2 ** (attempts - 1), MAXIMUM_RETRY_DELAY_MS);
 		this.#retries.set(link.id, {
 			channelId: link.channelId,
 			attempts,
 			retryAt: Date.now() + delayMs,
-			rowIds,
+			groupKey: group[0]?.groupKey ?? "",
+			rowIds: group.map((row) => row.id),
 		});
 	}
 

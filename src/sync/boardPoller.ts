@@ -10,6 +10,7 @@ import type { ActiveBoardLink, LinkRepository } from "../storage/linkRepository.
 import type { QueueRepository } from "../storage/queueRepository.js";
 import type { SnapshotRepository } from "../storage/snapshotRepository.js";
 import { mapAction } from "../trello/actionMapper.js";
+import type { TrelloAction } from "../trello/actionTypes.js";
 import type { TrelloCardPlacement, TrelloClient } from "../trello/trelloClient.js";
 import type { BoardEvent } from "../trello/types.js";
 import { MAXIMUM_BACKLOG_AGE_MS, recordSkipped } from "./backlog.js";
@@ -48,6 +49,8 @@ interface Gap {
 	/** ISO date from which changes are posted again. */
 	endsAt: string;
 	events: BoardEvent[];
+	/** The raw changes, which can still hold a new name for the board. */
+	actions: TrelloAction[];
 	/** False if there were more than could be looked at. */
 	isComplete: boolean;
 }
@@ -224,7 +227,7 @@ export class BoardPoller {
 
 		runInTransaction(database, () => {
 			const now = Date.now();
-			const renamedTo = actions.findLast(
+			const renamedTo = [...(gap?.actions ?? []), ...actions].findLast(
 				(action) => action.type === "updateBoard" && action.data.old?.name !== undefined,
 			)?.data.board?.name;
 			if (renamedTo) {
@@ -280,7 +283,7 @@ export class BoardPoller {
 		}
 		const endsAt = new Date(startedAt + trello.clockOffsetMs - MAXIMUM_BACKLOG_AGE_MS).toISOString();
 		const { actions, isComplete } = await trello.getActionsBetween(boardId, cursor, endsAt);
-		return { endsAt, events: actions.flatMap(mapAction), isComplete };
+		return { endsAt, events: actions.flatMap(mapAction), actions, isComplete };
 	}
 
 	// A failure here must not hold back the actions; the stored snapshot stays, so nothing is missed.
@@ -299,7 +302,11 @@ export class BoardPoller {
 			this.#failingSnapshots.delete(boardId);
 			return { changes, problem: null };
 		} catch (error) {
-			if (!this.#failingSnapshots.has(boardId) && !this.#stopped) {
+			// Shutting down cancels the request, which is not a problem with the board.
+			if (this.#stopped) {
+				throw error;
+			}
+			if (!this.#failingSnapshots.has(boardId)) {
 				const reason = error instanceof Error ? error.message : String(error);
 				console.error(`[sync] Cannot check labels and check items on board ${boardId}: ${reason}`);
 				this.#failingSnapshots.add(boardId);

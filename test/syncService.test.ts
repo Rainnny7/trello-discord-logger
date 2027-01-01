@@ -231,6 +231,24 @@ describe("backlog limits", () => {
 		);
 	});
 
+	it("posts the skipped notice on its own when it takes over a row of the group being retried", async () => {
+		link();
+		result = "retry";
+		service.start();
+		await wait(1);
+		trello.comment("first");
+		trello.comment("second");
+		await wait(35);
+		for (let i = 0; i < 99; i++) {
+			trello.comment(`${i}`, `card${i + 10}`);
+		}
+		await wait(15);
+		result = "sent";
+		await wait(10 * 60);
+		expect(summaries.slice(0, 2)).toEqual(["commented", "1 older change skipped"]);
+		expect(posts.slice(0, 2).map((post) => post.texts)).toEqual([["second"], [null]]);
+	});
+
 	it("drops queued changes that could not be posted for a day, adding up the notice", async () => {
 		const { id } = link();
 		result = "retry";

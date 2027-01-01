@@ -23,5 +23,6 @@ export function matchesFilters(filters: LinkFilters, event: BoardEvent): boolean
 	if (filters.labelIds.length === 0) {
 		return true;
 	}
-	return event.card !== null && event.labelIds.some((id) => filters.labelIds.includes(id));
+	// Of the board-wide changes, only those about a label itself carry one.
+	return event.labelIds.some((id) => filters.labelIds.includes(id));
 }
